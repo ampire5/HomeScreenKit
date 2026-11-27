@@ -31,6 +31,10 @@ The browser hides the page on navigation and shows the same view on return. A pa
 AppKit visibility callbacks to pause and resume it. Search configuration and result actions belong to the host.
 Filmstrip and slot hosts supply their own items and callbacks; they do not create an app media cache.
 
+A host preparing a first return can provide an in-memory grid source through `initialToolbarSource(for:)` and
+transfer that detached browser once through `takePreparedBrowser()`. Preparing the toolbar does not navigate.
+A Home view that adopts the browser starts its sidebar request when attached to a window.
+
 Each browser owns its native toolbar and retains the items it has displayed. Before the window takes the toolbar,
 navigation updates item state without creating controls. The delegate supplies only the active items, then inserts
 newly needed ones in browser order. A host that supplies a start-page action gets the house button. Separate

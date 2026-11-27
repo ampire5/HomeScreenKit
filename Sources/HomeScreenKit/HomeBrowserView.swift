@@ -473,6 +473,16 @@ public final class HomeBrowserView: NSView {
                 self.source?.stopSubtree(in: self.location)
             }
         }
+        if let id = source.initialToolbarSource(for: self) {
+            let info = source.info(for: id)
+            if info.page == nil {
+                toolbar.show(title: info.title)
+                toolbar.show(sort: source.sort(for: .source(id)), keys: info.sortKeys)
+                toolbar.show(filter: .all, visible: false)
+                toolbar.show(pageFilters: info.pageFilters, selected: info.pageFilters.isEmpty ? nil : 0)
+                toolbar.show(cardStyle: .posters, visible: false)
+            }
+        }
         toolbar.onFilterEnd = { [weak self] in
             guard let self else { return }
             self.window?.makeFirstResponder(self)

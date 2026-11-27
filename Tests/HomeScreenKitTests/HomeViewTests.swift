@@ -36,6 +36,29 @@ import Testing
         return (view, window)
     }
 
+    @Test func preparedToolbarTransfersOnceAndLeavesDataUntilPresentation() async {
+        let source = source()
+        source.preparedSourceID = "recent"
+        source.infos["recent"] = HomeSourceInfo(title: "Recent", sortKeys: [.date, .name])
+        let browser = HomeBrowserView(source: source)
+        let ids = browser.toolbar.toolbarDefaultItemIdentifiers(browser.nsToolbar)
+        #expect(ids.contains(HomeToolbarItem.search.identifier))
+        #expect(!ids.contains(HomeToolbarItem.history.identifier))
+        #expect(!ids.contains(HomeToolbarItem.filter.identifier))
+        #expect(browser.location == .places && source.listedSources.isEmpty)
+        let home = HomeView(source: source)
+        #expect(home.browser === browser && source.preparedBrowser == nil)
+        await Task.yield()
+        #expect(source.sidebarRequests == 0)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = home
+        await settle { source.sidebarRequests == 1 }
+        #expect(source.sidebarRequests == 1 && source.listedSources.isEmpty)
+        home.browser.show(.source("recent"), selecting: nil)
+        #expect(source.listedSources == ["recent"])
+    }
+
     @Test func sidebarOpensSources() async {
         let source = source()
         let (view, _) = await make(source)

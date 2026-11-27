@@ -313,6 +313,7 @@ public final class HomeView: NSView {
 
     private weak var source: HomeSource?
     private var tree = SidebarTree(sections: [])
+    private var startsSidebarOnAttachment = false
     private var sidebarReload: Task<Void, Never>?
     private var chosenSidebarRoot: SidebarTree.Root?
     /// Bumped on every move: the path's folders still to come for an older one are not asked. New sections keep them
@@ -328,7 +329,13 @@ public final class HomeView: NSView {
     /// the interactive content. Older systems retain the ordinary browser view.
     public init(source: HomeSource, extendsBrowserBackground: Bool = false) {
         self.source = source
-        browser = HomeBrowserView(source: source)
+        let prepared = source.takePreparedBrowser()
+        if let prepared, prepared.source === source, prepared.superview == nil {
+            browser = prepared
+            startsSidebarOnAttachment = true
+        } else {
+            browser = HomeBrowserView(source: source)
+        }
         let sidebarController = NSViewController()
         sidebarController.view = sidebarView
         let browserController = NSViewController()
@@ -404,7 +411,12 @@ public final class HomeView: NSView {
         sidebarView.onMoveFavorite = { [weak self] folder, other in self?.source?.moveFavoriteFolder(folder, before: other) }
         sidebarView.onEndKeys = { [weak self] in self?.browser.takeFocus() }
         sidebarView.onClickKeys = { [weak self] in self?.browser.takeFocus() }
-        reloadSidebar()
+        if !startsSidebarOnAttachment { reloadSidebar() }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if startsSidebarOnAttachment, window != nil { reloadSidebar() }
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -415,6 +427,7 @@ public final class HomeView: NSView {
 
     /// The sidebar's sections again (a volume came or went, a pin): what was opened stays.
     public func reloadSidebar() {
+        startsSidebarOnAttachment = false
         sidebarReload?.cancel()
         sidebarReload = Task { @MainActor [weak self] in
             guard let sections = await self?.source?.sidebar(), !Task.isCancelled, let self else { return }
