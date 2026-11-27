@@ -31,6 +31,12 @@ The browser hides the page on navigation and shows the same view on return. A pa
 AppKit visibility callbacks to pause and resume it. Search configuration and result actions belong to the host.
 Filmstrip and slot hosts supply their own items and callbacks; they do not create an app media cache.
 
+Each browser owns its native toolbar and retains the items it has displayed. Before the window takes the toolbar,
+navigation updates item state without creating controls. The delegate supplies only the active items, then inserts
+newly needed ones in browser order. A host that supplies a start-page action gets the house button. Separate
+toolbar identifiers keep AppKit from broadcasting one window's item insertions to another. The browser also creates
+its path control, status bar, progress detail, empty state and error presentation on demand.
+
 Hosts supply a Favorites source and an ordered sidebar section from the same saved folders. HomeScreenKit
 handles branch selection, drag and menu reordering, and discards replies from superseded sidebar reloads.
 When the section changes while the Favorites source is open, HomeView reloads its cards. HomeFavorites

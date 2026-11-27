@@ -50,6 +50,8 @@ import Testing
         let controller = HomeToolbarController()
         let window = shown(controller)
         defer { window.close() }
+        #expect(ringItem(controller) == nil)
+        controller.show(progress: Self.running)
         #expect(ringItem(controller)?.view === controller.progress)
         #expect(controller.progress.fittingSize == CGSize(width: 28, height: 28))
     }

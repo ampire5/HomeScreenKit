@@ -19,7 +19,7 @@ public final class HomeView: NSView {
     /// Hosts with native window tabs can open a sidebar folder there.
     public var onOpenSidebarFolderInNewTab: ((URL) -> Void)?
     /// The toolbar's house: the app shows its start page.
-    public var onHome: (() -> Void)?
+    public var onHome: (() -> Void)? { didSet { browser.toolbar.onHome = onHome } }
     /// A file dropped on Home. Nil leaves drops to what is under it (Home registers only while it has a handler).
     public var onDrop: ((URL) -> Void)? {
         didSet {
@@ -127,10 +127,11 @@ public final class HomeView: NSView {
     private func applySidebarWidth() {
         let split = splitController.splitView
         guard !sidebarItem.isCollapsed, split.bounds.width > 0 else { return }
-        sidebarItem.maximumThickness = widestSidebar
+        let maximum = widestSidebar
+        if sidebarItem.maximumThickness != maximum { sidebarItem.maximumThickness = maximum }
         guard wantsSidebarWidth, triedAtWidth != split.bounds.width else { return }
-        let target = min(sidebarWidth, widestSidebar)
-        split.setPosition(target, ofDividerAt: 0)
+        let target = min(sidebarWidth, maximum)
+        if abs(sidebarPaneWidth - target) >= 1 { split.setPosition(target, ofDividerAt: 0) }
         // Put on a split not yet at its size (Home shown in a window still being laid out), the divider stops at the
         // sidebar's minimum: tried again when the split's width changes.
         wantsSidebarWidth = abs(sidebarPaneWidth - target) >= 1
@@ -365,7 +366,6 @@ public final class HomeView: NSView {
                 self.onSidebarToggle?()
             }
         }
-        browser.toolbar.onHome = { [weak self] in self?.onHome?() }
         browser.onMoved = { [weak self] location in self?.moved(to: location) }
         browser.onListingComplete = { [weak self] location, entries in self?.listingComplete(location, entries: entries) }
         sidebarView.onChooseRoot = { [weak self] root in self?.chosenSidebarRoot = root }

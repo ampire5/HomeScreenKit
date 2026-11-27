@@ -331,24 +331,43 @@ public final class HomeBrowserView: NSView {
     private var slowTask: Task<Void, Never>?
     let scroll = GridScrollView()
     /// Under the grid: the path bar over the status line, on one material; hidden when both rows are.
-    private let statusBar = NSVisualEffectView()
-    private let statusRow = NSView()
-    private let statusLabel = NSTextField(labelWithString: "")
+    private lazy var statusBar = NSVisualEffectView()
+    private lazy var statusRow = NSView()
+    private lazy var statusLabel = NSTextField(labelWithString: "")
     /// Finder's path bar: the crumbs from the places down, a click goes to one. In the window's body, not its toolbar,
     /// as the HIG has path controls.
-    private let pathRow = NSView()
-    private let pathControl = NSPathControl()
+    private lazy var pathRow = NSView()
+    private lazy var pathControl: NSPathControl = {
+        let pathControl = NSPathControl()
+        pathControl.pathStyle = .standard
+        pathControl.controlSize = .small
+        pathControl.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        pathControl.backgroundColor = .clear
+        pathControl.focusRingType = .none
+        pathControl.refusesFirstResponder = true
+        pathControl.target = self
+        pathControl.action = #selector(pathItemClicked(_:))
+        pathControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathControl.translatesAutoresizingMaskIntoConstraints = false
+        pathRow.addSubview(pathControl)
+        NSLayoutConstraint.activate([
+            pathControl.leadingAnchor.constraint(equalTo: pathRow.leadingAnchor, constant: 16),
+            pathControl.trailingAnchor.constraint(lessThanOrEqualTo: pathRow.trailingAnchor, constant: -20),
+            pathControl.centerYAnchor.constraint(equalTo: pathRow.centerYAnchor),
+        ])
+        return pathControl
+    }()
     private var pathLocations: [BrowserLocation] = []
     /// The path bar shown under a folder (the app's setting); a source's page has none.
     public var showsPathBar = true {
         didSet { if showsPathBar != oldValue { updatePathBar() } }
     }
-    private let message = HomeMessageView()
+    private var message: HomeMessageView?
     /// A source's empty hint, in the middle.
-    private let hint = NSTextField(wrappingLabelWithString: "")
+    private var hint: NSTextField?
     /// The page on screen (a source's `info.page`), kept as a subview while hidden.
     var page: NSView?
-    private let toast = ChromeToastView(style: .window)
+    private var toast: ChromeToastView?
     private var toastLine: String?
     private(set) var renameField: BrowserRenameField?
     let document = FlippedView()
@@ -406,47 +425,11 @@ public final class HomeBrowserView: NSView {
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: scroll.contentView)
-        toast.translatesAutoresizingMaskIntoConstraints = false
         skeleton.translatesAutoresizingMaskIntoConstraints = false
-        hint.font = Chrome.Text.font(.body)
-        hint.alignment = .center
-        hint.textColor = .secondaryLabelColor
-        hint.isHidden = true
-        hint.translatesAutoresizingMaskIntoConstraints = false
-        statusBar.material = .underWindowBackground
-        statusBar.blendingMode = .withinWindow
-        statusBar.state = .followsWindowActiveState
-        statusBar.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.lineBreakMode = .byTruncatingMiddle
-        statusLabel.maximumNumberOfLines = 1
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        pathControl.pathStyle = .standard
-        pathControl.controlSize = .small
-        pathControl.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        pathControl.backgroundColor = .clear
-        pathControl.focusRingType = .none
-        pathControl.refusesFirstResponder = true
-        pathControl.target = self
-        pathControl.action = #selector(pathItemClicked(_:))
-        pathControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        pathControl.translatesAutoresizingMaskIntoConstraints = false
-        pathRow.addSubview(pathControl)
-        statusRow.addSubview(statusLabel)
-        let line = NSBox()
-        line.boxType = .separator
-        line.translatesAutoresizingMaskIntoConstraints = false
-        statusBar.addSubview(line)
-        let rows = NSStackView(views: [pathRow, statusRow])
-        rows.orientation = .vertical
-        rows.spacing = 0
-        rows.translatesAutoresizingMaskIntoConstraints = false
-        statusBar.addSubview(rows)
         document.addSubview(footer)
         // Without a tab strip, the grid runs under the toolbar, as in Photos.
         loading.translatesAutoresizingMaskIntoConstraints = false
-        for view in [scroll, skeleton, hint, loading, message, toast, statusBar] { addSubview(view) }
+        for view in [scroll, skeleton, loading] { addSubview(view) }
         NSLayoutConstraint.activate([
             loading.leadingAnchor.constraint(equalTo: leadingAnchor), loading.trailingAnchor.constraint(equalTo: trailingAnchor),
             loading.heightAnchor.constraint(equalToConstant: 2), loadingBottom, skeletonTop,
@@ -455,33 +438,6 @@ public final class HomeBrowserView: NSView {
             skeleton.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
             skeleton.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
             skeleton.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
-            rows.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
-            rows.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
-            line.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
-            line.topAnchor.constraint(equalTo: statusBar.topAnchor),
-            rows.topAnchor.constraint(equalTo: statusBar.topAnchor),
-            rows.bottomAnchor.constraint(equalTo: statusBar.bottomAnchor),
-            pathRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
-            pathRow.heightAnchor.constraint(equalToConstant: 24),
-            pathControl.leadingAnchor.constraint(equalTo: pathRow.leadingAnchor, constant: 16),
-            pathControl.trailingAnchor.constraint(lessThanOrEqualTo: pathRow.trailingAnchor, constant: -20),
-            pathControl.centerYAnchor.constraint(equalTo: pathRow.centerYAnchor),
-            statusRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
-            statusRow.heightAnchor.constraint(equalToConstant: 24),
-            statusLabel.leadingAnchor.constraint(equalTo: statusRow.leadingAnchor, constant: 20),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusRow.trailingAnchor, constant: -20),
-            statusLabel.centerYAnchor.constraint(equalTo: statusRow.centerYAnchor),
-            message.centerXAnchor.constraint(equalTo: centerXAnchor), message.centerYAnchor.constraint(equalTo: centerYAnchor),
-            hint.centerXAnchor.constraint(equalTo: centerXAnchor), hint.centerYAnchor.constraint(equalTo: centerYAnchor),
-            hint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
-            message.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
-            toast.centerXAnchor.constraint(equalTo: centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -24),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -64),
         ])
         toolbar.show(style: style)
         toolbar.show(cardSize: cardSize, range: cardSizeRange)
@@ -503,17 +459,19 @@ public final class HomeBrowserView: NSView {
         toolbar.onPathMenu = { [weak self] in self?.listSiblings() }
         toolbar.onSiblings = { [weak self] i in self?.siblingsAsked(i) }
         toolbar.onSiblingsClosed = { [weak self] in self?.siblingTask?.cancel() }
-        toolbar.progress.onPause = { [weak self] on in
-            guard let self else { return }
-            self.source?.pauseThumbs(on, in: self.location)
-        }
-        toolbar.progress.onPrepare = { [weak self] in
-            guard let self else { return }
-            self.source?.prepareSubtree(of: self.location)
-        }
-        toolbar.progress.onStopSubtree = { [weak self] in
-            guard let self else { return }
-            self.source?.stopSubtree(in: self.location)
+        toolbar.configureProgress = { [weak self] progress in
+            progress.onPause = { [weak self] on in
+                guard let self else { return }
+                self.source?.pauseThumbs(on, in: self.location)
+            }
+            progress.onPrepare = { [weak self] in
+                guard let self else { return }
+                self.source?.prepareSubtree(of: self.location)
+            }
+            progress.onStopSubtree = { [weak self] in
+                guard let self else { return }
+                self.source?.stopSubtree(in: self.location)
+            }
         }
         toolbar.onFilterEnd = { [weak self] in
             guard let self else { return }
@@ -711,7 +669,7 @@ public final class HomeBrowserView: NSView {
         orderCount += 1
         orderPending = nil
         loadingTask?.cancel()
-        toast.hide()
+        toast?.hide()
         slowTask?.cancel()
         loading.run(false)
         skeleton.stop()
@@ -907,7 +865,7 @@ public final class HomeBrowserView: NSView {
     }
 
     var isGridHidden: Bool { scroll.isHidden }
-    var hintText: String? { hint.isHidden ? nil : hint.stringValue }
+    var hintText: String? { hint?.isHidden == false ? hint?.stringValue : nil }
 
     /// The order entries go on screen in: `sort`, or until the complete listing that a sort by date or size needs, the
     /// held one (`heldSort`); nil shows none.
@@ -1043,6 +1001,54 @@ public final class HomeBrowserView: NSView {
         return (id, grid.frame(of: i).minY - scroll.contentView.bounds.origin.y)
     }
 
+    private var hasStatusBar = false
+
+    private func installStatusBar() {
+        guard !hasStatusBar else { return }
+        hasStatusBar = true
+        statusRow.isHidden = true
+        pathRow.isHidden = true
+        addSubview(statusBar)
+        statusBar.material = .underWindowBackground
+        statusBar.blendingMode = .withinWindow
+        statusBar.state = .followsWindowActiveState
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+        statusLabel.maximumNumberOfLines = 1
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusRow.addSubview(statusLabel)
+        let line = NSBox()
+        line.boxType = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.addSubview(line)
+        let rows = NSStackView(views: [pathRow, statusRow])
+        rows.orientation = .vertical
+        rows.spacing = 0
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.addSubview(rows)
+        NSLayoutConstraint.activate([
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rows.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
+            rows.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
+            line.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
+            line.topAnchor.constraint(equalTo: statusBar.topAnchor),
+            rows.topAnchor.constraint(equalTo: statusBar.topAnchor),
+            rows.bottomAnchor.constraint(equalTo: statusBar.bottomAnchor),
+            pathRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
+            pathRow.heightAnchor.constraint(equalToConstant: 24),
+            statusRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
+            statusRow.heightAnchor.constraint(equalToConstant: 24),
+            statusLabel.leadingAnchor.constraint(equalTo: statusRow.leadingAnchor, constant: 20),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusRow.trailingAnchor, constant: -20),
+            statusLabel.centerYAnchor.constraint(equalTo: statusRow.centerYAnchor),
+        ])
+    }
+
     /// Under the path: while names come, how many; else the selected card; else the footer line.
     private func updateSubtitle() {
         reportSelection()
@@ -1057,6 +1063,8 @@ public final class HomeBrowserView: NSView {
         toolbar.show(subtitle: line)
         let selected = loading == nil ? BrowserSummary.selection(selectedEntry, fileNoun: files.noun) : ""
         let status = selected.isEmpty ? line : selected
+        guard hasStatusBar || !status.isEmpty else { return }
+        installStatusBar()
         statusLabel.stringValue = status
         statusLabel.toolTip = status.isEmpty ? nil : status
         statusRow.isHidden = statusLabel.stringValue.isEmpty
@@ -1067,14 +1075,17 @@ public final class HomeBrowserView: NSView {
     private func updatePathBar() {
         let crumbs = info == nil && showsPathBar ? path() : []
         pathLocations = crumbs.map(\.location)
+        guard hasStatusBar || !crumbs.isEmpty else { return }
+        installStatusBar()
+        pathRow.isHidden = crumbs.isEmpty
+        statusBar.isHidden = statusRow.isHidden && pathRow.isHidden
+        guard !crumbs.isEmpty else { return }
         pathControl.pathItems = crumbs.indices.map { i in
             let item = NSPathControlItem()
             item.title = crumbs[i].title
             item.image = Self.pathIcon(crumbs[i].location == .places ? .places : i == 1 ? .volume : .folder)
             return item
         }
-        pathRow.isHidden = crumbs.isEmpty
-        statusBar.isHidden = statusRow.isHidden && pathRow.isHidden
     }
 
     private enum PathIcon { case places, volume, folder }
@@ -1109,7 +1120,7 @@ public final class HomeBrowserView: NSView {
         show(pathLocations[i], selecting: nil)
     }
 
-    var selectionInfoText: String { statusLabel.stringValue }
+    var selectionInfoText: String { hasStatusBar ? statusLabel.stringValue : "" }
 
     /// The bytes free on the volume of each folder shown, from the source's answer; the folders asked already (an answer
     /// that did not come is not asked for again until `reload`).
@@ -1137,8 +1148,13 @@ public final class HomeBrowserView: NSView {
         let failed = isShowingMessage
         let empty = hasComplete && entries.isEmpty && !failed && page == nil && !(info?.emptyHint.isEmpty ?? true)
             && !filter.isActive
-        hint.stringValue = info?.emptyHint ?? ""
-        hint.isHidden = !empty
+        if empty, let text = info?.emptyHint {
+            let hint = self.hint ?? makeHint()
+            hint.stringValue = text
+            hint.isHidden = false
+        } else {
+            hint?.isHidden = true
+        }
         loading.run((!hasComplete || isChecking) && !failed)
         let showSkeleton = entries.isEmpty && !hasComplete && !failed
         skeleton.isHidden = !showSkeleton
@@ -1148,6 +1164,22 @@ public final class HomeBrowserView: NSView {
         }
         skeleton.cardSize = cardSize
         if !namesPending || failed { slowCaption = nil }
+    }
+
+    private func makeHint() -> NSTextField {
+        let hint = NSTextField(wrappingLabelWithString: "")
+        hint.font = Chrome.Text.font(.body)
+        hint.alignment = .center
+        hint.textColor = .secondaryLabelColor
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hint, positioned: .above, relativeTo: skeleton)
+        NSLayoutConstraint.activate([
+            hint.centerXAnchor.constraint(equalTo: centerXAnchor),
+            hint.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
+        ])
+        self.hint = hint
+        return hint
     }
 
     /// Past `slowAfter` without all the names: what it waits for, and how long it has, every half second.
@@ -1201,6 +1233,7 @@ public final class HomeBrowserView: NSView {
             return updateLoading()
         }
         toolbar.show(subtitle: "")
+        let message = self.message ?? makeMessage()
         message.show(title: url.lastPathComponent, reason: error.localizedDescription, detail: url.path,
                      hints: ["⌘↑ Up", "⌘[ Back"])
         message.isHidden = false
@@ -1208,13 +1241,25 @@ public final class HomeBrowserView: NSView {
         updateLoading()
     }
 
+    private func makeMessage() -> HomeMessageView {
+        let message = HomeMessageView()
+        addSubview(message, positioned: .above, relativeTo: loading)
+        NSLayoutConstraint.activate([
+            message.centerXAnchor.constraint(equalTo: centerXAnchor),
+            message.centerYAnchor.constraint(equalTo: centerYAnchor),
+            message.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
+        ])
+        self.message = message
+        return message
+    }
+
     private func hideMessage() {
-        message.isHidden = true
+        message?.isHidden = true
         scroll.isHidden = page != nil
     }
 
-    var isShowingMessage: Bool { !message.isHidden }
-    var messageTexts: [String] { message.texts }
+    var isShowingMessage: Bool { message?.isHidden == false }
+    var messageTexts: [String] { message?.texts ?? [] }
 
     // MARK: Progress
 
@@ -1404,10 +1449,25 @@ public final class HomeBrowserView: NSView {
     /// A message over the grid, above the status line: one line, or several separated by "\n".
     public func showToast(_ text: String, for seconds: TimeInterval = 3) {
         toastLine = text
+        let toast = self.toast ?? makeToast()
         toast.show(text, for: seconds)
     }
 
-    var toastText: String? { toast.isShowing ? toastLine : nil }
+    private func makeToast() -> ChromeToastView {
+        let toast = ChromeToastView(style: .window)
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        installStatusBar()
+        addSubview(toast, positioned: .below, relativeTo: statusBar)
+        NSLayoutConstraint.activate([
+            toast.centerXAnchor.constraint(equalTo: centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -24),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -64),
+        ])
+        self.toast = toast
+        return toast
+    }
+
+    var toastText: String? { toast?.isShowing == true ? toastLine : nil }
 
     // MARK: Rename and trash
 
@@ -2382,7 +2442,7 @@ public final class HomeBrowserView: NSView {
     var shownHeaders: [GridHeader] { headers.filter { !$0.isHidden } }
     var footerLines: [String] { footer.lines }
     /// The path bar's items, empty while it is hidden.
-    var pathBarTitles: [String] { pathRow.isHidden ? [] : pathControl.pathItems.map(\.title) }
+    var pathBarTitles: [String] { pathLocations.isEmpty ? [] : pathControl.pathItems.map(\.title) }
     var scrollOffset: CGFloat { scroll.contentView.bounds.origin.y }
     var gridContentHeight: CGFloat { document.frame.height }
     var gridContentWidth: CGFloat { document.frame.width }
