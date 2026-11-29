@@ -317,6 +317,27 @@ import Testing
         #expect(parent.hitTest(CGPoint(x: 100, y: 100)) === shown)
     }
 
+    @Test func accessibilityPressOpensTheLiveCardAndIgnoresThePool() {
+        let card = photo(.aspect)
+        var opens = 0
+        card.onClick = { middle, flags, clickCount in
+            if !middle, flags.isEmpty, clickCount == 2 { opens += 1 }
+        }
+        #expect(card.isAccessibilityElement())
+        #expect(card.accessibilityRole() == .button)
+        #expect(card.accessibilityLabel() == "a.jpg")
+        #expect(!card.isAccessibilitySelected())
+        card.isSelected = true
+        #expect(card.isAccessibilitySelected())
+        #expect(card.accessibilityPerformPress())
+        #expect(opens == 1)
+
+        card.isHidden = true
+        #expect(!card.isAccessibilityElement())
+        #expect(!card.accessibilityPerformPress())
+        #expect(opens == 1)
+    }
+
     private func collection(_ item: HomeCardItem, width: CGFloat = 200) -> CollectionCard {
         let card = CollectionCard(item: item)
         card.frame = CGRect(x: 0, y: 0, width: width, height: width)
