@@ -62,12 +62,15 @@ import Testing
         #expect(ThumbsProgressPill().drawsBackdrop)
     }
 
-    @Test func popoverOpensFromTheRing() async {
+    @Test func popoverOpensFromTheRing() async throws {
         let controller = HomeToolbarController()
         let window = shown(controller)
         defer { window.close() }
         controller.show(progress: Self.running)
         window.layoutIfNeeded()
+        // AppKit can attach the newly inserted toolbar item on the next run-loop turn.
+        await settle { controller.progress.window === window }
+        try #require(controller.progress.window === window)
         #expect(controller.showProgressPopover(in: window))
         await settle { controller.progress.isPopoverShown }
         #expect(controller.progress.isPopoverShown)
