@@ -64,11 +64,19 @@ import Testing
 
     @Test func popoverOpensFromTheRing() async throws {
         let controller = HomeToolbarController()
+        controller.show(progress: Self.running)
         let window = shown(controller)
         defer { window.close() }
-        controller.show(progress: Self.running)
+        let toolbar = controller.nsToolbar
+        let ring = try #require(ringItem(controller))
+        // Keep the anchor out of overflow on runners with small virtual displays.
+        toolbar.centeredItemIdentifiers = []
+        for index in toolbar.items.indices.reversed() where toolbar.items[index] !== ring {
+            toolbar.removeItem(at: index)
+        }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
-        // AppKit can attach the newly inserted toolbar item on the next run-loop turn.
         await settle { controller.progress.window === window }
         try #require(controller.progress.window === window)
         #expect(controller.showProgressPopover(in: window))
