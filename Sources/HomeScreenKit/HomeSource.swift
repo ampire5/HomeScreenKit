@@ -38,6 +38,11 @@ public struct HomeSourceInfo {
 /// what is done to files. The browser sorts, keeps the history and the selection, and draws; it never touches a file
 /// itself.
 @MainActor public protocol HomeSource: AnyObject {
+    /// An initial grid source whose toolbar may be prepared before navigation. Its info must be available in memory.
+    func initialToolbarSource(for browser: HomeBrowserView) -> String?
+    /// Transfers a detached browser prepared for this source to one Home view.
+    func takePreparedBrowser() -> HomeBrowserView?
+
     /// The top level: the home folder, the volumes, pinned folders (the Places crumb's menu).
     func places() async -> [BrowserEntry]
     /// A location's listings, as they come: the places, a folder, or a list source; the browser stops iterating when it
@@ -108,6 +113,8 @@ public struct HomeSourceInfo {
 }
 
 public extension HomeSource {
+    func initialToolbarSource(for browser: HomeBrowserView) -> String? { nil }
+    func takePreparedBrowser() -> HomeBrowserView? { nil }
     func supportsRecursiveListing(in folder: URL) -> Bool { false }
     func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
         AsyncThrowingStream { $0.finish() }

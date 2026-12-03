@@ -93,6 +93,22 @@ class GridCard: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func isAccessibilityElement() -> Bool {
+        onClick != nil && !item.id.isEmpty && !isHiddenOrHasHiddenAncestor
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { item.title }
+    override func accessibilityHelp() -> String? { item.subtitle }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func isAccessibilitySelected() -> Bool { isSelected }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isAccessibilityElement(), let onClick else { return false }
+        onClick(false, [], 2)
+        return true
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         // The whole card is one button; a hidden one (put aside in the pool, still a subview) is none: it would take
         // the clicks meant for the card shown under it.

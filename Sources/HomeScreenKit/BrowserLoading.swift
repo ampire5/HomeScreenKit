@@ -37,6 +37,7 @@ final class LoadingLine: NSView {
         didSet { if mayMove != oldValue, isRunning { animate() } }
     }
     private(set) var isMoving = false
+    private var sweepWidth: CGFloat?
     var glintFrame: CGRect { glint.frame }
     private let budget = MotionBudget(limit: LoadingLine.defaultMoveLimit)
 
@@ -65,12 +66,25 @@ final class LoadingLine: NSView {
     /// The glint running or still, as the line runs, may move, Reduce Motion and the time left say.
     private func animate() {
         glint.removeAllAnimations()
+        sweepWidth = nil
         isMoving = isRunning && budget.update(wanted: isRunning && mayMove && !Chrome.Motion.reduced)
         guard isRunning else { return }
         paintGlint()
-        needsLayout = true
-        layoutSubtreeIfNeeded()
-        guard isMoving else { return }
+        updateGlintGeometry()
+    }
+
+    override func layout() {
+        super.layout()
+        updateGlintGeometry()
+    }
+
+    private func updateGlintGeometry() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glint.frame = isMoving ? CGRect(x: 0, y: 0, width: bounds.width * 0.4, height: bounds.height) : bounds
+        CATransaction.commit()
+        guard isMoving, bounds.width > 0, sweepWidth != bounds.width else { return }
+        sweepWidth = bounds.width
         let sweep = CABasicAnimation(keyPath: "position.x")
         sweep.fromValue = -bounds.width * 0.2
         sweep.toValue = bounds.width * 1.2
@@ -79,14 +93,6 @@ final class LoadingLine: NSView {
         sweep.repeatCount = .infinity
         glint.add(sweep, forKey: "sweep")
     }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glint.frame = isMoving ? CGRect(x: 0, y: 0, width: bounds.width * 0.4, height: bounds.height) : bounds
-        CATransaction.commit()
-    }
 }
 
 /// Grey cards where a folder's cards will be, with a slow shine across them (still with Reduce motion, while the window
@@ -94,8 +100,8 @@ final class LoadingLine: NSView {
 final class BrowserSkeleton: NSView {
     private let shapes = CALayer()
     private let shine = CAGradientLayer()
-    private let title = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
+    private lazy var title = NSTextField(labelWithString: "")
+    private lazy var detail = NSTextField(labelWithString: "")
     private var plate: NSView?
     /// How long the shine runs in one wait at most (the loading line's basis, `LoadingLine.defaultMoveLimit`); then
     /// the cards keep still until the next start.
@@ -124,6 +130,12 @@ final class BrowserSkeleton: NSView {
         shine.endPoint = CGPoint(x: 1, y: 0.7)
         shine.mask = shapes
         layer?.addSublayer(shine)
+        budget.onSpent = { [weak self] in self?.animate() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func installCaption() {
         title.font = Chrome.Text.font(.heading, weight: .medium)
         title.textColor = Chrome.Palette.window.label
         detail.font = Chrome.Text.digits(.body, weight: .regular)
@@ -150,11 +162,7 @@ final class BrowserSkeleton: NSView {
             plate.centerXAnchor.constraint(equalTo: centerXAnchor),
             plate.topAnchor.constraint(equalTo: topAnchor, constant: 120),
         ])
-        show(title: nil, detail: nil)
-        budget.onSpent = { [weak self] in self?.animate() }
     }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     /// Cards in the window's fill with a brighter band running across them.
     private func paintShine() {
@@ -177,6 +185,8 @@ final class BrowserSkeleton: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func show(title text: String?, detail more: String?) {
+        guard plate != nil || text != nil else { return }
+        if plate == nil { installCaption() }
         title.stringValue = text ?? ""
         detail.stringValue = more ?? ""
         title.isHidden = text == nil
@@ -185,7 +195,7 @@ final class BrowserSkeleton: NSView {
     }
 
     var captionText: String? {
-        title.isHidden ? nil : [title.stringValue, detail.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
+        plate == nil || title.isHidden ? nil : [title.stringValue, detail.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     func start() {

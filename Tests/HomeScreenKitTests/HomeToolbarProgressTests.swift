@@ -50,6 +50,8 @@ import Testing
         let controller = HomeToolbarController()
         let window = shown(controller)
         defer { window.close() }
+        #expect(ringItem(controller) == nil)
+        controller.show(progress: Self.running)
         #expect(ringItem(controller)?.view === controller.progress)
         #expect(controller.progress.fittingSize == CGSize(width: 28, height: 28))
     }
@@ -60,12 +62,23 @@ import Testing
         #expect(ThumbsProgressPill().drawsBackdrop)
     }
 
-    @Test func popoverOpensFromTheRing() async {
+    @Test func popoverOpensFromTheRing() async throws {
         let controller = HomeToolbarController()
+        controller.show(progress: Self.running)
         let window = shown(controller)
         defer { window.close() }
-        controller.show(progress: Self.running)
+        let toolbar = controller.nsToolbar
+        let ring = try #require(ringItem(controller))
+        // Keep the anchor out of overflow on runners with small virtual displays.
+        toolbar.centeredItemIdentifiers = []
+        for index in toolbar.items.indices.reversed() where toolbar.items[index] !== ring {
+            toolbar.removeItem(at: index)
+        }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
+        await settle { controller.progress.window === window }
+        try #require(controller.progress.window === window)
         #expect(controller.showProgressPopover(in: window))
         await settle { controller.progress.isPopoverShown }
         #expect(controller.progress.isPopoverShown)

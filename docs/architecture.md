@@ -31,6 +31,16 @@ The browser hides the page on navigation and shows the same view on return. A pa
 AppKit visibility callbacks to pause and resume it. Search configuration and result actions belong to the host.
 Filmstrip and slot hosts supply their own items and callbacks; they do not create an app media cache.
 
+A host preparing a first return can provide an in-memory grid source through `initialToolbarSource(for:)` and
+transfer that detached browser once through `takePreparedBrowser()`. Preparing the toolbar does not navigate.
+A Home view that adopts the browser starts its sidebar request when attached to a window.
+
+Each browser owns its native toolbar and retains the items it has displayed. Before the window takes the toolbar,
+navigation updates item state without creating controls. The delegate supplies only the active items, then inserts
+newly needed ones in browser order. A host that supplies a start-page action gets the house button. Separate
+toolbar identifiers keep AppKit from broadcasting one window's item insertions to another. The browser also creates
+its path control, status bar, progress detail, empty state and error presentation on demand.
+
 Hosts supply a Favorites source and an ordered sidebar section from the same saved folders. HomeScreenKit
 handles branch selection, drag and menu reordering, and discards replies from superseded sidebar reloads.
 When the section changes while the Favorites source is open, HomeView reloads its cards. HomeFavorites
@@ -65,6 +75,8 @@ in standard form bypass Foundation's reachability checks when comparing location
 
 Flow: source location → `list` stream → browser sorting/filtering/layout → visible cards → source image requests →
 `setImage` delivery. Card reuse and visibility determine picture demand, not the size of the whole collection.
+Each live card exposes its title, selection and opening action through AppKit accessibility. Cards kept in the hidden
+reuse pool expose no actions. The accessibility action uses the same activation as a double-click.
 When Date orders folders, all card styles show the entry's sorting date instead of the contents' date span;
 summary delivery and card reuse preserve that choice. Other sorts retain the contents' dates and histogram.
 A card selection and a hover are distinct events; inspector consumers must follow the intended selection contract.

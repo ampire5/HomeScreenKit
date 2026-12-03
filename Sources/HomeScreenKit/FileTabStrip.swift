@@ -144,7 +144,7 @@ final class FileTabStrip: NSView {
         if let selected { groups[selected]?.isSelected = true }
         revealsSelection = true
         needsLayout = true
-        if bounds.width > 0 { layoutSubtreeIfNeeded() }
+        if bounds.width > 0, window != nil || scroll.frame.width > 0 { layoutSubtreeIfNeeded() }
     }
 
     private func updateTabs(_ next: [Item]) {
