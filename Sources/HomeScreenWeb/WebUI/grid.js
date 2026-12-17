@@ -950,7 +950,7 @@ function makeCard(index) {
     icon.className = 'folderIcon';
     icon.setAttribute('aria-hidden', 'true');
     const img = document.createElement('img');
-    img.alt = '';
+    img.alt = ''; img.crossOrigin='anonymous';
     img.hidden = true;
     img.decoding = 'async';
     img.addEventListener('load', schedule);
@@ -1158,6 +1158,7 @@ function render() {
         if (geometry.overlay) view.name.style.top = Math.max(0,geometry.media - 21) + 'px';
         updateCard(i, view);
     }
+    window.renderLab?.gridReady?.();
     if (renameEditor) placeRename();
     const descendant = cards.get(active)?.card.id ?? null;
     if (viewport.getAttribute('aria-activedescendant') !== descendant) {
@@ -1572,6 +1573,7 @@ function saveSizes() {
 let gridWheelTravel = 0, gridPinchTravel = 0, gridPinchScale = null;
 const gridPinchStep = 0.15;
 function resetGridResize() {
+    cancelZoomGestures();
     gridWheelTravel = 0;
     gridPinchTravel = 0;
     gridPinchScale = null;
@@ -1605,43 +1607,137 @@ function stepGridSize(steps) {
 function wholeGridSteps(travel, threshold) {
     return Math.sign(travel) * Math.floor(Math.abs(travel) / threshold + 1e-9);
 }
-viewport.addEventListener('wheel', event => {
-    if (event.defaultPrevented || !event.metaKey || !canResizeGrid()) return;
-    event.preventDefault();
-    // Read the unit first. DOM pixel deltas have the opposite sign from AppKit's.
-    const threshold = event.deltaMode === 0 ? 40 : 1;
-    const delta = -event.deltaY;
-    if (!Number.isFinite(delta)) return;
-    gridWheelTravel += delta / threshold;
-    const steps = wholeGridSteps(gridWheelTravel, 1);
-    gridWheelTravel -= steps;
-    stepGridSize(steps);
-}, {passive:false});
-viewport.addEventListener('gesturestart', event => {
-    if (event.defaultPrevented || !canResizeGrid()) return;
-    event.preventDefault();
-    gridPinchTravel = 0;
-    gridPinchScale = 1;
-}, {passive:false});
-viewport.addEventListener('gesturechange', event => {
-    if (event.defaultPrevented || gridPinchScale === null || !canResizeGrid()) return;
-    event.preventDefault();
-    if (!(event.scale > 0) || !Number.isFinite(event.scale)) return;
-    // WebKit exposes the scale from the start of the pinch, so accumulate incremental changes.
-    gridPinchTravel += (event.scale - gridPinchScale) / gridPinchScale;
-    gridPinchScale = event.scale;
-    const steps = wholeGridSteps(gridPinchTravel, gridPinchStep);
-    gridPinchTravel -= steps * gridPinchStep;
-    stepGridSize(steps);
-}, {passive:false});
-function endGridPinch(event) {
-    if (gridPinchScale === null) return;
-    event.preventDefault();
-    gridPinchTravel = 0;
-    gridPinchScale = null;
+function installZoomGestures(viewport, api) {
+    // WheelEvent has no phase. A single idle timer closes a burst after its last event.
+    const wheelIdle = 160;
+    const passive = {passive: false};
+    let pinch = null;
+    let wheel = null;
+    let wheelTimer;
+
+    function hit(event) {
+        const card = event.target?.closest?.('.card[data-i]');
+        const index = Number(card?.dataset.i);
+        return Number.isInteger(index) && index >= 0
+            ? [index, card.classList.contains('folder') ? 'folder' : 'photo']
+            : [-1, 'background'];
+    }
+
+    function finishWheel(cancelled) {
+        clearTimeout(wheelTimer);
+        const owner = wheel;
+        wheel = null;
+        if (owner === 'zoom') api.end(cancelled);
+    }
+
+    function renewWheel() {
+        clearTimeout(wheelTimer);
+        wheelTimer = setTimeout(() => finishWheel(false), wheelIdle);
+    }
+
+    function finishPinch(cancelled) {
+        const owner = pinch;
+        pinch = null;
+        gridPinchScale = null;
+        gridPinchTravel = 0;
+        if (owner === 'zoom') api.end(cancelled);
+    }
+
+    viewport.addEventListener('wheel', event => {
+        if (event.defaultPrevented || !canResizeGrid()) return;
+        if (pinch) {
+            event.preventDefault();
+            return;
+        }
+        // Read the unit first. DOM deltas have the opposite sign from AppKit's.
+        const unit = event.deltaMode;
+        const delta = -event.deltaY;
+        if (!wheel) {
+            if (event.metaKey) {
+                wheel = 'grid';
+            } else if (event.altKey && api.enabled() && Number.isFinite(delta) && delta !== 0) {
+                wheel = 'zoom';
+                api.begin(...hit(event));
+            } else {
+                return;
+            }
+        }
+        if (wheel === 'grid' && !event.metaKey && !event.altKey) return;
+        event.preventDefault();
+        renewWheel();
+        if (!Number.isFinite(delta) || delta === 0) return;
+        if (wheel === 'zoom') {
+            api.change(delta / (unit === 0 ? 100 : unit === 1 ? 3 : 1));
+        } else if (wheel === 'grid' && event.metaKey) {
+            gridWheelTravel += delta / (unit === 0 ? 40 : 1);
+            const steps = wholeGridSteps(gridWheelTravel, 1);
+            gridWheelTravel -= steps;
+            stepGridSize(steps);
+        }
+    }, passive);
+
+    viewport.addEventListener('gesturestart', event => {
+        if (event.defaultPrevented || !canResizeGrid()) return;
+        event.preventDefault();
+        if (pinch) finishPinch(true);
+        if (wheel) {
+            pinch = 'suppressed';
+            return;
+        }
+        const [index, kind] = hit(event);
+        pinch = index >= 0 && api.enabled() ? 'zoom' : 'grid';
+        gridPinchTravel = 0;
+        gridPinchScale = 1;
+        if (pinch === 'zoom') api.begin(index, kind);
+    }, passive);
+
+    viewport.addEventListener('gesturechange', event => {
+        if (event.defaultPrevented || !pinch || !canResizeGrid()) return;
+        event.preventDefault();
+        if (pinch === 'suppressed' || !(event.scale > 0) || !Number.isFinite(event.scale)) return;
+        if (pinch === 'zoom') {
+            // WebKit exposes cumulative scale. Differences keep travel independent of event rate.
+            const delta = (event.scale - gridPinchScale) / 0.4;
+            gridPinchScale = event.scale;
+            if (delta) api.change(delta);
+            return;
+        }
+        gridPinchTravel += (event.scale - gridPinchScale) / gridPinchScale;
+        gridPinchScale = event.scale;
+        const steps = wholeGridSteps(gridPinchTravel, gridPinchStep);
+        gridPinchTravel -= steps * gridPinchStep;
+        stepGridSize(steps);
+    }, passive);
+
+    function endPinch(event, cancelled) {
+        if (!pinch) return;
+        event.preventDefault();
+        finishPinch(cancelled);
+    }
+    viewport.addEventListener('gestureend', event => endPinch(event, false), passive);
+    viewport.addEventListener('gesturecancel', event => endPinch(event, true), passive);
+
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || (pinch !== 'zoom' && wheel !== 'zoom')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Keep ownership through the rest of the physical gesture so Escape cannot restart it.
+        if (pinch === 'zoom') {
+            pinch = 'suppressed';
+        } else {
+            wheel = 'suppressed';
+        }
+        api.end(true);
+    }, true);
+
+    return function cancelZoomGestures() {
+        finishPinch(true);
+        finishWheel(true);
+    };
 }
-viewport.addEventListener('gestureend', endGridPinch, {passive:false});
-viewport.addEventListener('gesturecancel', endGridPinch, {passive:false});
+
+const zoomAPI = {enabled:()=>false};
+const cancelZoomGestures = installZoomGestures(viewport, zoomAPI);
 window.addEventListener('blur', resetGridResize);
 document.addEventListener('visibilitychange', resetGridResize);
 function syncSizes(sizes) {

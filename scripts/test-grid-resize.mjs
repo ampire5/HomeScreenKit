@@ -53,7 +53,7 @@ function loadGrid() {
     const window = Object.assign(eventTarget(), {
         webkit: {messageHandlers: {grid: {postMessage: value => messages.push(value)}}},
     });
-    const context = createContext({
+    const context = createContext({ setTimeout, clearTimeout,
         document,
         window,
         performance,

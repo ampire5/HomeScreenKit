@@ -179,27 +179,13 @@ import HomeScreenModel
     public func range(_ msg: [String: Any], requestImages: Bool = true,
                       stats: () -> [String: Any] = { [:] },
                       card: ((Int) -> [String: Any]?)? = nil) -> [String: Any]? {
+        guard let gen = msg["gen"] as? Int, let seq = msg["seq"] as? Int,
+              let indices = msg["indices"] as? [Int], let visible = msg["visible"] as? Int,
+              let width = msg["width"] as? Double,
+              demand(generation: gen, sequence: seq, indices: indices, visible: visible,
+                     width: width, coverWidth: (msg["cover"] as? Double).map { CGFloat($0) },
+                     requestImages: requestImages, message: msg) else { return nil }
         let entries = tab.collection.entries
-        guard tab.phase == .visible, msg["gen"] as? Int == generation,
-              let seq = msg["seq"] as? Int, seq > lastSequence,
-              let indices = msg["indices"] as? [Int], indices.count <= BrowserImageStore.maxItems,
-              Set(indices).count == indices.count, indices.allSatisfy({ entries.indices.contains($0) }),
-              let visible = msg["visible"] as? Int, (0...indices.count).contains(visible),
-              let width = msg["width"] as? Double, (1...4096).contains(width) else { return nil }
-        lastSequence = seq
-        ranges += 1
-        peakWindow = max(peakWindow, indices.count)
-        revisions = Dictionary(uniqueKeysWithValues: indices.map { ($0, Revision(entries[$0])) })
-        ids = Dictionary(uniqueKeysWithValues: indices.map { ($0, entries[$0].id) })
-        byID = Dictionary(ids.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        images.retain(indices, visible: visible)
-        scroll(msg)
-        let token = generation
-        if requestImages {
-            tab.requestImages(indices.map { entries[$0].id }, visible: visible, width: width,
-                              coverWidth: (msg["cover"] as? Double).map { CGFloat($0) })
-        }
-        guard token == generation, tab.phase == .visible else { return nil }
         let items: [[String: Any]] = indices.compactMap { i in
             if let card { return card(i) }
             let entry = entries[i]
@@ -208,6 +194,33 @@ import HomeScreenModel
                     "detail": entry.subtitle ?? "", "src": images.src(i) ?? ""]
         }
         return ["gen": generation, "seq": seq, "stats": stats(), "items": items]
+    }
+
+    /// Native viewports request the same bounded resident window without a web payload.
+    @discardableResult
+    public func demand(generation gen: Int, sequence seq: Int, indices: [Int], visible: Int,
+                       width: Double, coverWidth: CGFloat?, requestImages: Bool = true,
+                       message: [String: Any]? = nil) -> Bool {
+        let entries = tab.collection.entries
+        guard tab.phase == .visible, gen == generation, seq > lastSequence,
+              indices.count <= BrowserImageStore.maxItems, Set(indices).count == indices.count,
+              indices.allSatisfy({ entries.indices.contains($0) }),
+              (0...indices.count).contains(visible), (1...4096).contains(width) else { return false }
+        lastSequence = seq
+        ranges += 1
+        peakWindow = max(peakWindow, indices.count)
+        revisions = Dictionary(uniqueKeysWithValues: indices.map { ($0, Revision(entries[$0])) })
+        ids = Dictionary(uniqueKeysWithValues: indices.map { ($0, entries[$0].id) })
+        byID = Dictionary(ids.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        images.retain(indices, visible: visible)
+        if let message { scroll(message) }
+        let token = generation
+        if requestImages {
+            tab.requestImages(indices.map { entries[$0].id }, visible: visible, width: width,
+                              coverWidth: coverWidth)
+        }
+        guard token == generation, tab.phase == .visible else { return false }
+        return true
     }
 
     public func sidebarRange(_ msg: [String: Any], revision: Int, searchResults: [URL]? = nil,

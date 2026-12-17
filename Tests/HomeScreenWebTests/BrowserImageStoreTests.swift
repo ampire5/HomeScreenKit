@@ -25,4 +25,21 @@ import Testing
         #expect(images.data(for: live) == nil)
         #expect(images.peakBytes <= images.budget)
     }
+
+    @Test func nativeSlotSharesBytesAndInvalidatesOldRevisions() throws {
+        let images = BrowserImageStore(budget: 32)
+        images.reset(1)
+        images.retain([2], visible: 1)
+        images.jpeg(Data([1]), at: 2)
+        let first = try #require(images.residentJPEG(at: 2))
+        let url = try #require(images.src(2).flatMap(URL.init(string:)))
+        #expect(images.data(for: url) == first.data)
+        images.jpeg(Data([1]), at: 2)
+        #expect(images.residentJPEG(at: 2)?.revision == first.revision)
+        images.jpeg(Data([2]), at: 2)
+        #expect(images.residentJPEG(at: 2)?.revision != first.revision)
+        #expect(images.data(for: url) == nil)
+        images.reset(2)
+        #expect(images.residentJPEG(at: 2) == nil)
+    }
 }

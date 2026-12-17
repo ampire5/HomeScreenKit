@@ -312,4 +312,21 @@ import WebKit
         #expect(tab.collection.selection.ids == [last.id])
         #expect(tab.collection.location == media)
     }
+
+    @Test func nativeWindowUsesTheSameGenerationAndBounds() {
+        let tab = clips(5)
+        let grid = BrowserGridBridge(tab: tab, images: BrowserImageStore())
+        grid.reset()
+        let gen = grid.generation
+        func submit(_ seq: Int, _ ids: [Int]) -> Bool {
+            grid.demand(generation: gen, sequence: seq, indices: ids, visible: 1, width: 128, coverWidth: 160)
+        }
+        #expect(submit(1,[1,2]))
+        #expect(tab.images.visibleIDs == [tab.collection.entries[1].id])
+        #expect(!submit(1,[3]))
+        #expect(!submit(2,[3,3]))
+        #expect(!submit(2,[5]))
+        grid.reset()
+        #expect(!submit(3,[1]))
+    }
 }

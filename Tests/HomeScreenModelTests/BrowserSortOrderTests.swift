@@ -55,7 +55,9 @@ private func reference(_ sort: BrowserSort, _ entries: [BrowserEntry]) -> [Brows
 
 @Test func quicklyStandardizedIsStandardized() {
     let paths = ["/a/b.jpg", "/a/./b.jpg", "/a/../b.jpg", "/a//b.jpg", "/a/b/", "/a/.hidden.jpg", "/a/b.jpg/.",
-                 "/a/b.jpg/..", "/Volumes/x y/é.jpg", "/a/b%20c.jpg", "/a/..b.jpg", "/"]
+                 "/a/b.jpg/..", "/Volumes/x y/é.jpg", "/a/b%20c.jpg", "/a/..b.jpg", "/",
+                 "/a/.cache/.build/photo.jpg", "/a/.../x", "/a/.hidden/../b", "/a/.hidden/./b",
+                 "/a/.hidden//b", "/a/.hidden/.", "/a/.hidden/..", "/a/.hidden/.leaf"]
     for path in paths {
         for url in [URL(fileURLWithPath: path), URL(fileURLWithPath: path, isDirectory: false),
                     URL(fileURLWithPath: "/root").appendingPathComponent(String(path.dropFirst()))] {

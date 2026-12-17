@@ -19,7 +19,7 @@ public enum BrowserGridCard {
             details.append(bytes >= 1_048_576 ? String(format: "%.1f MB", Double(bytes) / 1_048_576) : "\(max(1, bytes / 1024)) KB")
         }
         if entry.isDimmed { state = "Unavailable" }
-        return ["i": index, "name": entry.name, "folder": !isCollection && entry.isContainer, "dimmed": entry.isDimmed, "unavailable": marks.unavailable, "detail": details.joined(separator: " · "),
+        return ["identity": String(entry.id.hashValue), "i": index, "name": entry.name, "folder": !isCollection && entry.isContainer, "dimmed": entry.isDimmed, "unavailable": marks.unavailable, "detail": details.joined(separator: " · "),
                 "selected": marks.selected, "last": marks.lastOpened, "unseen": marks.unseen, "paired": marks.paired,
                 "progress": entry.summary?.viewed ?? entry.progress ?? 0, "state": state, "src": imageSource ?? ""]
     }
