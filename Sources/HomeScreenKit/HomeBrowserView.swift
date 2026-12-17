@@ -15,24 +15,33 @@ public final class HomeBrowserView: NSView {
     /// their size step from it (`GridMetrics.SizeStep`).
     public var cardSize: CGFloat = 220 {
         didSet {
-            if cardSize != oldValue { tile() }
+            if cardSize != oldValue { tile(); publishPilotAppearance() }
             toolbar.show(cardSize: cardSize, range: cardSizeRange)
         }
     }
     /// The sizes the slider spans (the app's limits of `cardSize`).
     public var cardSizeRange: ClosedRange<CGFloat> = 60...480 {
-        didSet { toolbar.show(cardSize: cardSize, range: cardSizeRange) }
+        didSet {
+            toolbar.show(cardSize: cardSize, range: cardSizeRange)
+            refreshWorkspaceControls()
+        }
     }
     /// Square or Aspect: a change re-tiles, the cards keep their pictures.
     public var style = GridStyle.aspect {
-        didSet { if style != oldValue { toolbar.show(style: style); tile() } }
+        didSet { if style != oldValue { toolbar.show(style: style); tile(); publishPilotAppearance() } }
     }
     /// Where the names go: a change re-tiles, the cards keep their pictures.
-    public var names = GridNames.off { didSet { if names != oldValue { tile() } } }
-    /// The names as the grid draws them: the Square style (the pictures fill their tiles) has them on the picture,
-    /// its bottom line, where `below` and `auto` would put them under it (the owner, 2026-10-27); the facts are in the
-    /// strip over the picture's bottom on hover.
-    private var shownNames: GridNames { style == .square && (names == .below || names == .auto) ? .photo : names }
+    public var names = GridNames.off { didSet { if names != oldValue { tile(); publishPilotAppearance() } } }
+    /// In the original Square grid, names that would appear below sit on the picture.
+    /// File View keeps the chosen caption position for either picture shape.
+    /// Metadata display for File View cards. Toggling it leaves facts and viewing history in the listing.
+    public var showsCardData = true {
+        didSet { if showsCardData != oldValue, usesFileViewAppearance { tile(); publishPilotAppearance() } }
+    }
+    private var showsInlineData: Bool { !usesFileViewAppearance || showsCardData }
+    private var shownNames: GridNames {
+        style == .square && !usesFileViewAppearance && (names == .below || names == .auto) ? .photo : names
+    }
     /// What the files are (`FileStyle`: photos, or a video app's videos): their noun in the counts, their slot's shape
     /// and the length and progress on their pictures. Set before the first `show`; a change re-tiles.
     public var files = FileStyle.photos {
@@ -53,6 +62,19 @@ public final class HomeBrowserView: NSView {
     /// The user asked for another style (⌥T, the style button) or names (⌥N): the app saves it and sets it back.
     public var onStyle: ((GridStyle) -> Void)?
     public var onNames: ((GridNames) -> Void)?
+    /// The host's cached Favorites membership for the current folder.
+    public var isFolderFavorite: ((URL) -> Bool)? { didSet { refreshFolderFavorite() } }
+    public var onToggleFolderFavorite: ((URL) -> Void)? { didSet { refreshWorkspaceControls() } }
+    /// Re-read cached membership after Favorites change in this or another window.
+    public func refreshFolderFavorite() {
+        workspaceFavoriteFolder = nil
+        refreshWorkspaceControls()
+        publishPilotAppearance()
+    }
+    public var onToggleFileViewInspector: (() -> Void)? { didSet { refreshWorkspaceControls() } }
+    public var isFileViewInspectorVisible = false {
+        didSet { if oldValue != isFileViewInspectorVisible { refreshWorkspaceControls(); publishPilotAppearance() } }
+    }
 
     /// A card size step: ⌘= / ⌘− / ⌘0, ⌘ + wheel, a pinch, a mouse's side wheel.
     public var onResize: ((HomeResize) -> Void)?
@@ -83,6 +105,202 @@ public final class HomeBrowserView: NSView {
     /// events); true when taken. Nil: the back and forward buttons (3, 4) are Back and Forward here.
     public var onOtherMouse: ((NSEvent, Bool) -> Bool)?
 
+    // MARK: External browser presentation
+
+    /// Additional sources whose cards the host can render. Folder support is built in.
+    public var pilotSourceIDs: Set<String> = [] {
+        didSet {
+            guard pilotActive, case .source(let id) = location,
+                  oldValue.contains(id) != pilotSourceIDs.contains(id) else { return }
+            updatePilotPresentation()
+        }
+    }
+
+    public var pilotPlaces = false {
+        didSet {
+            if pilotActive && location == .places && pilotPlaces != oldValue { updatePilotPresentation() }
+        }
+    }
+
+    public var pilotActive = false {
+        didSet {
+            guard oldValue != pilotActive, supportsPilotPresentation else { return }
+            updatePilotPresentation()
+        }
+    }
+
+    private func updatePilotPresentation() {
+        let external = usesPilotPresentation
+        if external {
+            tab.rememberViewport(nativeAnchor.map { pilotViewportAnchor($0) }, offset: scroll.contentView.bounds.origin.y)
+            pilotError = !message.isHidden
+        }
+        cancelPilotImages()
+        updatePilotVisibility()
+        updateLoading()
+        if external {
+            endRename()
+            for card in live.values { putAside(card) }
+            live.removeAll()
+            gridEntryOffset = 0
+            marginTask?.cancel()
+            pendingMargin = nil
+            publishPilotListing()
+            if !pilotPaused { onPilotRestore?(pilotAnchor, pilotScroll) }
+        } else {
+            if pilotError {
+                pilotError = false
+                message.isHidden = false
+                updatePilotVisibility()
+            }
+            layoutSubtreeIfNeeded()
+            tile()
+            if let anchor = pilotAnchor, let index = indexByID[anchor.id], let frame = gridFrame(for: index) {
+                scrollGrid(to: frame.minY - CGFloat(anchor.offset))
+            } else {
+                scrollGrid(to: pilotScroll)
+            }
+        }
+        updateMotion()
+    }
+
+    /// The host parks the renderer while another view covers it.
+    public var pilotPaused = false {
+        didSet {
+            guard oldValue != pilotPaused, usesPilotPresentation else { return }
+            if pilotPaused { cancelPilotImages() }
+            else { publishPilotListing() }
+        }
+    }
+
+    public var pilotEntries: [BrowserEntry] { entries }
+    public var pilotFolderCount: Int { containerCount }
+    public var pilotListingStatus: BrowserListingStatus { tab.listingStatus }
+    public var pilotPhase: String { pilotListingStatus.phase.rawValue }
+
+    public var onPilotListing: (() -> Void)?
+    public var onPilotPatch: ((String) -> Void)?
+    public var onPilotImage: ((String, CGImage?) -> Void)?
+    /// A position restored after the renderer receives the arranged listing.
+    public var onPilotRestore: ((BrowserAnchor?, CGFloat) -> Void)?
+    public var onPilotReveal: ((String) -> Void)?
+    public var onPilotRename: ((BrowserEntry, Int, Int) -> Void)?
+    public var onPilotAppearance: (() -> Void)?
+
+    private var supportsPilotPresentation: Bool {
+        switch location {
+        case .folder: true
+        case .source(let id): pilotSourceIDs.contains(id)
+        case .places: pilotPlaces
+        }
+    }
+
+    private var usesPilotPresentation: Bool { pilotActive && supportsPilotPresentation }
+    private var pilotAnchor: BrowserAnchor? { tab.anchor }
+    private var pilotScroll: CGFloat { tab.scrollOffset }
+    public var imageDemand: BrowserImageDemand { tab.images }
+    private var pilotSelectionImage: CGImage?
+    private var publishingPilotListing = false
+    private var revealPendingPilotSelection = false
+
+    public func pilotWindow(_ ids: [String], visible: Int, width: CGFloat, coverWidth: CGFloat? = nil) {
+        guard usesPilotPresentation, !pilotPaused, !isHiddenOrHasHiddenAncestor else { return }
+        tab.requestImages(ids, visible: visible, width: width, coverWidth: coverWidth)
+    }
+
+    private func deliverPilotImageDemand(_ request: BrowserImageDemand.Request) {
+        if let selectedID, !imageDemand.contains(selectedID), pilotSelectionImage != nil {
+            pilotSelectionImage = nil
+            onSelectedCardPicture?(nil)
+        }
+        source?.wantImages(request.ids, visible: request.visibleCount, width: request.width)
+    }
+
+    private func cancelPilotImages() {
+        imageDemand.clear()
+    }
+
+    /// The first visible card and the top of the external renderer, in points.
+    public func pilotReportScroll(_ anchor: BrowserAnchor?, offset: CGFloat) {
+        guard usesPilotPresentation, !pilotPaused, offset.isFinite, offset >= 0 else { return }
+        tab.rememberViewport(anchor, offset: offset)
+    }
+
+    private func pilotViewportAnchor(_ anchor: BrowserAnchor) -> BrowserAnchor {
+        var anchor = anchor
+        anchor.offset -= Double(savedAnchorInset)
+        return anchor
+    }
+
+    public func pilotIndex(_ id: String) -> Int? { indexByID[id] }
+
+    public var pilotSort: BrowserSort { sort }
+    public var pilotSortKeys: [BrowserSort.Key] { sortKeys }
+    public var pilotDateSections: [(title: String, count: Int)] { dateSections ?? [] }
+    public func pilotChooseSort(_ key: BrowserSort.Key) { sortKeyChosen(key) }
+    public func pilotContextMenu(_ id: String) -> NSMenu? {
+        guard usesPilotPresentation, let index = visibleIndex(of: id), imageDemand.contains(id) else { return nil }
+        let menu = NSMenu()
+        let entry = entries[index]
+        let origin = location
+        dropRestore()
+        if !selectedIDs.contains(id) { select(id: id, scrolls: false) }
+        for item in cardMenuItems(for: entry) {
+            HomeMenuAction.add(item.title, to: menu) { [weak self] in
+                guard let self, usesPilotPresentation, !pilotPaused, location == origin,
+                      let current = visibleIndex(of: id), entries[current].url == entry.url else { return }
+                menuChosen(item.id, id)
+            }
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    public func pilotClick(_ id: String, action: String, command: Bool, shift: Bool) {
+        guard usesPilotPresentation, !pilotPaused, visibleIndex(of: id) != nil else { return }
+        guard ["open", "newTab", "select"].contains(action) else { return }
+        applyPilotCommand(BrowserCardCommand(multiple: allowsMultipleSelection, middle: action == "newTab",
+            command: command, shift: shift, double: action == "open"), id: id)
+    }
+
+    public func applyPilotCommand(_ action: BrowserCardCommand, id: String) {
+        guard usesPilotPresentation, !pilotPaused, visibleIndex(of: id) != nil else { return }
+        let previous = collection.selection
+        if action.selection != nil { dropRestore() }
+        tab.perform(action, id: id, selectionChanged: {
+            self.reflectSelection(previous, scrolls: false)
+        }, open: { entry, click in self.activate(entry.id, click) })
+    }
+
+    public func pilotMarks(_ id: String) -> (selected: Bool, unseen: Bool, paired: Bool) {
+        let marks = tab.cards.marks(id, in: collection)
+        return (marks.selected, marks.unseen, marks.paired)
+    }
+
+    public func pilotEntry(_ id: String) -> BrowserEntry? {
+        tab.cards.entry(id, in: collection)
+    }
+
+    public func pilotItem(_ id: String) -> HomeCardItem? {
+        pilotEntry(id).map(item(for:))
+    }
+
+    private func updatePilotVisibility() {
+        scroll.isHidden = usesPilotPresentation || page != nil || isShowingMessage
+        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
+        if usesPilotPresentation { workspaceControls?.isHidden = true }
+        updateTopInset()
+    }
+
+    private func publishPilotAppearance() {
+        guard usesPilotPresentation, !pilotPaused else { return }
+        onPilotAppearance?()
+    }
+
+    private func patchPilot(_ id: String = "") {
+        guard usesPilotPresentation, !pilotPaused, !publishingPilotListing, id.isEmpty || imageDemand.contains(id) else { return }
+        onPilotPatch?(id)
+    }
+
     // MARK: Read by the app
 
     public var location: BrowserLocation { history.current }
@@ -95,9 +313,14 @@ public final class HomeBrowserView: NSView {
 
     /// The selected entry's id (a session keeps it); while a restore waits for its entry, that one.
     public var lastOpenedID: String? {
-        didSet {
-            guard lastOpenedID != oldValue else { return }
-            for card in live.values { card.isLastOpened = card.item.id == lastOpenedID }
+        get { tab.cards.lastOpenedID }
+        set {
+            let previous = tab.cards.lastOpenedID
+            guard newValue != previous else { return }
+            tab.cards.lastOpenedID = newValue
+            for card in live.values { card.isLastOpened = card.item.id == newValue }
+            if let previous { patchPilot(previous) }
+            if let newValue { patchPilot(newValue) }
         }
     }
     public var selection: String? { pendingSelection ?? selectedID }
@@ -107,27 +330,41 @@ public final class HomeBrowserView: NSView {
     /// names, that one.
     public var anchor: BrowserAnchor? {
         if let pendingAnchor { return pendingAnchor }
+        if usesPilotPresentation {
+            guard var pilotAnchor else { return nil }
+            pilotAnchor.offset += Double(savedAnchorInset)
+            return pilotAnchor
+        }
+        return nativeAnchor
+    }
+
+    private var nativeAnchor: BrowserAnchor? {
         let top = scroll.contentView.bounds.origin.y
         guard top > 0, page == nil else { return nil }
-        let visible = scroll.contentView.documentVisibleRect
-        let shown = live.keys.sorted().filter { grid.frame(of: $0).intersects(visible) }
-        guard let i = shown.first(where: { grid.frame(of: $0).minY >= top }) ?? shown.first else { return nil }
-        return BrowserAnchor(id: entries[i].id, offset: Double(grid.frame(of: i).minY - top + savedAnchorInset), index: i)
+        let visible = cardsVisibleRect
+        let shown = live.keys.sorted().filter { gridFrame(for: $0)?.intersects(visible) == true }
+        guard let i = shown.first(where: { (gridFrame(for: $0)?.minY ?? 0) >= visible.minY }) ?? shown.first,
+              let frame = gridFrame(for: i) else { return nil }
+        return BrowserAnchor(id: entries[i].id, offset: Double(frame.minY - top + savedAnchorInset), index: i)
     }
 
     /// The cards laid out now (in view and a screen either side), in order; a card's facts set while it is not among
     /// them show when it is laid out, and one laid out anew asks for its picture.
-    public var liveIDs: [String] { live.keys.sorted().map { entries[$0].id } }
+    public var liveIDs: [String] {
+        usesPilotPresentation ? imageDemand.request.ids : live.keys.sorted().map { entries[$0].id }
+    }
 
     /// The cards in view now, in order: their pictures are wanted first.
     public var visibleIDs: [String] {
-        let visible = scroll.contentView.documentVisibleRect
-        return live.keys.sorted().filter { grid.frame(of: $0).intersects(visible) }.map { entries[$0].id }
+        if usesPilotPresentation { return imageDemand.visibleIDs }
+        let visible = cardsVisibleRect
+        return live.keys.sorted().filter { gridFrame(for: $0)?.intersects(visible) == true }.map { entries[$0].id }
     }
 
     /// The widest picture in view, in points: the width the pictures are asked at. A row's picture is its small cover
     /// and a compact card's its square (`cardCover`), not the row or the card; a section with no cards counts not.
     public var slotWidth: CGFloat {
+        if usesPilotPresentation { return imageDemand.request.width > 0 ? imageDemand.request.width : cardSize }
         let style = shownCardStyle(width: gridWidth)
         if style == .list { return metrics.listCover }
         let widths = sections.indices.filter { sections[$0].count > 0 }.map { s -> CGFloat in
@@ -140,11 +377,14 @@ public final class HomeBrowserView: NSView {
     /// card's square, a row's cover. In a folder with photos too, `slotWidth` is the photos' (the wider); the app
     /// makes its folder covers at this one.
     public var coverWidth: CGFloat {
+        if usesPilotPresentation { return imageDemand.request.coverWidth > 0 ? imageDemand.request.coverWidth : slotWidth }
         switch shownCardStyle(width: gridWidth) {
         case .list: return metrics.listCover
         case .cards: return metrics.cardCover
         case .posters:
-            let containers = sections.indices.first { sections[$0].kind == .collections && sections[$0].count > 0 }
+            let containers = sections.indices.first {
+                sections[$0].kind == .collections && (sections[$0].count > 0 || gridEntryOffset > 0)
+            }
             return containers.map { grid.slotWidth(inSection: $0) } ?? slotWidth
         }
     }
@@ -153,11 +393,16 @@ public final class HomeBrowserView: NSView {
     /// row's cover is four photos at 32 pt (`HomeMosaic.Layout.quad`).
     public var shownStyle: CardStyle { shownCardStyle(width: gridWidth) }
 
+    /// The width-to-height ratio for the host's folder cover bitmap in the current presentation.
+    public var folderCoverAspect: CGFloat {
+        usesWideFolderPosters ? GridMetrics.wideFolderCoverAspect : 1
+    }
+
     /// The wanted slot width for a step: for the wheel and a pinch one photo column fewer (at one column, the range's
     /// top) or one more, at the grid's width now; for ⌘= / ⌘− the next of `HomeResize.sizes`; the slider's own size;
     /// within `range`. Nil for `reset`: the app's default.
     public func cardSize(after step: HomeResize, range: ClosedRange<CGFloat>) -> CGFloat? {
-        let m = GridMetrics(), columns = photoColumns
+        let m = metrics, columns = photoColumns
         let size: CGFloat
         switch step {
         case .larger:
@@ -172,56 +417,120 @@ public final class HomeBrowserView: NSView {
     }
 
     /// The grid's metrics with the Cards and List styles at the card size's step.
-    private var metrics: GridMetrics { GridMetrics().sized(.init(cardSize: cardSize)) }
+    private var metrics: GridMetrics {
+        var metrics = GridMetrics().sized(.init(cardSize: cardSize))
+        if usesFileViewAppearance {
+            let outerWidth = window?.contentView?.bounds.width ?? bounds.width
+            let inset = min(40, max(16, (outerWidth * 0.025).rounded()))
+            metrics.photoEdge = inset
+            metrics.collectionEdge = inset
+            metrics.fileViewCards = true
+            metrics.photoGap = 12
+            metrics.collectionGap = 12
+            metrics.belowText = 24
+            metrics.belowFacts = 16
+            metrics.headerHeight = 43
+            metrics.seam = 0
+            metrics.wideFolderPosters = usesWideFolderPosters
+            metrics.showsFolderPosterFacts = showsCardData
+        }
+        return metrics
+    }
+
+    private var usesFileViewAppearance: Bool {
+        guard showsFolderSectionControls, case .folder = location else { return false }
+        return true
+    }
+
+    private var usesWideFolderPosters: Bool { usesFileViewAppearance && shownStyle == .posters }
+
+    private var gridPhotoAspect: CGFloat {
+        usesFileViewAppearance && style == .aspect && files.mediaKind == .photo ? 1.5 : files.aspect
+    }
 
     /// The photo columns at the grid's width now (also where there are no photos: the steps are the same).
     private var photoColumns: Int {
-        let m = GridMetrics()
-        return GridLayout.columns(width: gridWidth, target: cardSize, gap: m.photoGap, edge: m.photoEdge)
+        let m = metrics
+        return GridLayout.columns(width: gridWidth, target: cardSize, gap: m.photoGap, edge: m.photoEdge,
+                                  minimumWidth: m.fileViewCards)
     }
 
     // MARK: State
 
     weak var source: HomeSource?
-    private(set) var history = BrowserHistory(start: .places)
+    public let collection: BrowserCollection
+    public let tab: BrowserTab
+    public var listingLoader: BrowserListingLoader { tab.listings }
+    private(set) var history: BrowserHistory { get { collection.history } set { collection.history = newValue } }
     private var hasShown = false
     /// The entries on screen, in `sort` order, filtered: the containers first, then the files.
-    private(set) var entries: [BrowserEntry] = []
+    var entries: [BrowserEntry] { collection.entries }
     /// How many of `entries` are containers (the first section).
-    private var containerCount = 0
+    private var containerCount: Int { collection.containerCount }
+
+    /// A mixed folder's heading can pin, hide its folder cards, and jump between the two runs.
+    public var showsFolderSectionControls = false {
+        didSet {
+            guard showsFolderSectionControls != oldValue else { return }
+            if !showsFolderSectionControls { folderSection = FolderSectionPosition() }
+            tile()
+        }
+    }
+
+    private struct GridPosition {
+        var entryID: String?
+        var offset: CGFloat
+        var scroll: CGFloat
+    }
+
+    private struct FolderSectionPosition {
+        var location: BrowserLocation?
+        var beforeCollapse: GridPosition?
+        var beforeJump: GridPosition?
+        var jumpedToFiles = false
+    }
+
+    private var folderSection = FolderSectionPosition()
+    /// Collapsing the leading run changes slot numbers, while entry indices and selection stay intact.
+    private var nativeGridOffset = 0
+    private var gridEntryOffset: Int {
+        get { usesPilotPresentation ? (pilotFoldersFolded ? containerCount : 0) : nativeGridOffset }
+        set { nativeGridOffset = newValue }
+    }
+    public var pilotFoldersFolded: Bool { usesPilotPresentation && collection.visibleStart > 0 }
+
+    public func setPilotFoldersFolded(_ folded: Bool) {
+        guard usesPilotPresentation else { return }
+        if collection.setFoldersFolded(folded) { patchPilot() }
+    }
+
+    private var hasFolderSectionControls: Bool {
+        guard showsFolderSectionControls, case .folder = location, isShowingEntries else { return false }
+        return containerCount > 0 && containerCount < entries.count
+    }
+
+    private func gridFrame(for index: Int) -> CGRect? {
+        let slot = index - gridEntryOffset
+        guard slot >= 0, slot < grid.count else { return nil }
+        return grid.frame(of: slot)
+    }
     /// What the filter group and the name field leave of the listing.
-    private(set) var filter = BrowserFilter()
-    private var footerText: (line: String, state: String?) = ("", nil)
-    private var indexByID: [String: Int] = [:]
-    private var indicesByURL: [URL: [Int]] = [:]
-    var sort: BrowserSort { sortChoice.current }
-    /// The folder's sort and the last direction of each field in this view (More and ⌥1–3).
-    private var sortChoice = BrowserSortChoice(current: .standard)
-    /// The last listing of this place and whether a complete one has come (a sort by date or size waits for it).
-    private var listing: BrowserListing?
-    private var hasComplete = false
-    /// The order the grid keeps while a sort by date or size waits for the complete listing: the one on screen when it
-    /// was chosen, so the grid stays (more names join it) instead of blanking; a place whose saved sort is by date or
-    /// size shows its names in Finder's order meanwhile (`BrowserSort.standard`). Nil: none kept.
-    private var heldSort: BrowserSort?
+    private(set) var filter: BrowserFilter { get { collection.filter } set { collection.filter = newValue } }
+    private var footerText: (line: String, state: String?) { collection.footer }
+    private var indexByID: [String: Int] { collection.indexByID }
+    var sort: BrowserSort { collection.sortChoice.current }
+    private var listing: BrowserListing? { collection.listing }
+    private var hasComplete: Bool { collection.hasComplete }
     /// The complete listing changed the order on screen from the held one: its show keeps the selected card (or the
     /// first in view) where it was in the view.
     private var anchorsNextShow = false
     /// What the app says of the source on screen; nil in a folder or at the places.
     private var info: HomeSourceInfo?
     /// The date headings of a source's list (`DateGroups`), or nil for one untitled run.
-    private var dateSections: [(title: String, count: Int)]?
-    /// Bumped on every move: a listing or a timer of an older place is dropped.
+    private var dateSections: [(title: String, count: Int)]? { collection.dateSections }
+    /// Bumped on every move to discard presentation work for an older place.
     private var generation = 0
-    private var listTask: Task<Void, Never>?
-    /// A big listing's order, made off the main actor, one at a time: a listing that comes meanwhile waits in
-    /// `orderPending` (only the latest), so a slow share's parts keep showing. A new sort or place bumps `orderCount`,
-    /// and an order made before it is dropped.
-    private var orderTask: Task<Void, Never>?
-    private var orderPending: BrowserListing?
-    private var orderCount = 0
-    /// Listings over this many entries are ordered off the main actor, the grid on screen staying until it is ready.
-    static let orderInlineLimit = 2_000
+    static let orderInlineLimit = BrowserCollection.orderInlineLimit
     private var loadingTask: Task<Void, Never>?
     /// What to select and how far to scroll once the place's entries come (Back, Up, or the app's `show`).
     private var pendingSelection: String?
@@ -231,50 +540,45 @@ public final class HomeBrowserView: NSView {
     /// The scroll is a session's (its anchor waits or was taken): a selection that comes later selects without
     /// scrolling. Cleared by a move and by the user's own scroll or selection.
     private var restoredScroll = false
-    private(set) var selectedID: String?
-    private var selectedIDs: Set<String> = []
-    private var selectionAnchor: String?
+    var selectedID: String? { collection.selection.primaryID }
+    private var selectedIDs: Set<String> { collection.selection.ids }
     /// Enables Shift ranges and Command-click toggling. Middle-click and the Return shortcuts still open tabs.
     public var allowsMultipleSelection = false {
         didSet {
             if !allowsMultipleSelection, oldValue, let selectedID { select(id: selectedID, scrolls: false) }
         }
     }
-    /// Photos whose picture the source cannot make (`setUnavailable`): their cards are faint and the arrow keys go past
-    /// them. A place of its own, so it is forgotten with the place.
-    private var unavailable: Set<String> = []
     /// The app's files the decoders could not read: their cards are faint and the arrow keys go past them, as
     /// `unavailable`'s; a change touches only the cards on screen of the files it names.
     public var unreadable: UnreadableFiles? {
-        didSet {
-            unreadableObservation = unreadable?.observe { [weak self] urls in self?.unreadableChanged(urls) }
+        get { tab.cards.unreadable }
+        set {
+            tab.cards.unreadable = newValue
+            unreadableObservation = newValue?.observe { [weak self] urls in self?.unreadableChanged(urls) }
             reloadUnavailableCards()
         }
     }
     private var unreadableObservation: UnreadableFiles.Observation?
-    /// Photos not viewed yet and pages of a pair (`setPhotoMarks`): forgotten with the place, like `unavailable`.
-    /// Files' facts sent after their listing (`setFacts`), for the place on screen.
-    private var facts: [String: FileFacts] = [:]
-    private var unseen: Set<String> = []
-    private var paired: Set<String> = []
-
     // MARK: Parts
 
     /// Below the window's toolbar the grid starts; without a window (tests) or a toolbar this far from its top.
     static let defaultTopInset: CGFloat = 52
 
     /// What the toolbar and the title bar take at the view's top: the safe area's, once the window has a toolbar.
-    var toolbarInset: CGFloat { window?.toolbar != nil ? safeAreaInsets.top : Self.defaultTopInset }
+    var toolbarInset: CGFloat {
+        if showsFolderSectionControls, window?.toolbar?.isVisible != true { return 0 }
+        return window?.toolbar != nil ? safeAreaInsets.top : Self.defaultTopInset
+    }
     var topInset: CGFloat { toolbarInset + (fileTabStripTop == nil ? 0 : FileTabStrip.height) }
     private var fileTabStripTop: NSLayoutConstraint?
     private lazy var scrollTop = scroll.topAnchor.constraint(equalTo: topAnchor)
     private var showsFileTabStrip: Bool { fileTabStripTop != nil }
     /// With tabs, the scroll view starts below the strip. Without tabs, reserve space inside the document for the
     /// floating toolbar. These are document coordinates, independent of the browser content's top inset.
-    var gridTop: CGFloat { showsFileTabStrip ? 8 : topInset }
-    var gridOverlayTop: CGFloat { showsFileTabStrip ? 0 : topInset }
+    var gridTop: CGFloat { showsFileTabStrip || usesFileViewAppearance ? 8 : topInset }
+    var gridOverlayTop: CGFloat { showsFileTabStrip || usesFileViewAppearance ? 0 : topInset }
     /// Session offsets written by older builds include the chrome above the document.
-    private var savedAnchorInset: CGFloat { topInset - gridTop }
+    private var savedAnchorInset: CGFloat { showsFileTabStrip ? topInset - 8 : 0 }
 
     func installFileTabStrip(_ strip: FileTabStrip?) {
         fileTabStripTop = nil
@@ -289,7 +593,6 @@ public final class HomeBrowserView: NSView {
                 strip.heightAnchor.constraint(equalToConstant: FileTabStrip.height),
             ])
         }
-        scroll.automaticallyAdjustsContentInsets = !showsFileTabStrip
         updateTopInset()
     }
 
@@ -311,12 +614,18 @@ public final class HomeBrowserView: NSView {
     private func updateTopInset() {
         if let top = fileTabStripTop, top.constant != toolbarInset { top.constant = toolbarInset }
         let inset = topInset
-        let scrollInset = showsFileTabStrip ? inset : 0
+        let headerHeight = updateWorkspaceControls(inset: inset)
+        let ownsViewportTop = showsFileTabStrip || usesFileViewAppearance
+        if scroll.automaticallyAdjustsContentInsets == ownsViewportTop {
+            scroll.automaticallyAdjustsContentInsets = !ownsViewportTop
+        }
+        let scrollInset = ownsViewportTop ? inset + headerHeight : 0
         if scrollTop.constant != scrollInset { scrollTop.constant = scrollInset }
+        let gridInset = inset + headerHeight
         let pageInsetChanged = pageTop.map { $0.constant != inset } ?? false
-        guard loadingBottom.constant != inset || skeletonTop.constant != inset || pageInsetChanged else { return }
-        loadingBottom.constant = inset
-        skeletonTop.constant = inset
+        guard loadingBottom.constant != gridInset || skeletonTop.constant != gridInset || pageInsetChanged else { return }
+        loadingBottom.constant = gridInset
+        skeletonTop.constant = gridInset
         pageTop?.constant = inset
         needsLayout = true
     }
@@ -376,13 +685,18 @@ public final class HomeBrowserView: NSView {
     var listPlate: ListPlate?
     /// How the folders and archives of this location are drawn, from the source; a narrow column shows posters anyway.
     /// The style of this folder's cards (the View menu's checkmark).
-    public internal(set) var cardStyle = CardStyle.posters
-    /// The facts that came after the listing, by id: they outlive a new listing of the same place, which may not carry
-    /// them yet. Cleared on a move.
-    private var summaries: [String: CardSummary] = [:]
+    public internal(set) var cardStyle = CardStyle.posters {
+        didSet { if oldValue != cardStyle { publishPilotAppearance() } }
+    }
     /// The cards the source gave up on (`stopWaiting`): nothing more will come for them in this location.
     private var givenUp: Set<String> = []
     private var headers: [GridHeader] = []
+    private(set) var workspaceControls: FileViewControls?
+    private var workspaceControlsTop: NSLayoutConstraint?
+    private var workspaceControlsHeight: NSLayoutConstraint?
+    private var workspaceFavoriteFolder: URL?
+    private var workspaceFavorite = false
+    private var workspaceSelectionCount = 0
     private let footer = GridFooter()
     private var lastWanted: [String] = []
     /// The visible ids last sent, and the send of the margin that waits for scrolling to stop.
@@ -393,9 +707,16 @@ public final class HomeBrowserView: NSView {
     /// The margin ask waiting for `marginDelay`, for tests to send at once (`sendMarginNow`).
     private var pendingMargin: (all: [String], visible: Int)?
 
-    public init(source: HomeSource) {
+    public convenience init(source: HomeSource, collection: BrowserCollection = BrowserCollection()) {
+        self.init(source: source, tab: BrowserTab(collection: collection))
+    }
+
+    public init(source: HomeSource, tab: BrowserTab) {
+        self.tab = tab
+        self.collection = tab.collection
         self.source = source
         super.init(frame: .zero)
+        imageDemand.deliver = { [weak self] request in self?.deliverPilotImageDemand(request) }
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -538,7 +859,7 @@ public final class HomeBrowserView: NSView {
 
     public private(set) var includesSubfolders = false
 
-    private var canIncludeSubfolders: Bool {
+    var canIncludeSubfolders: Bool {
         guard case .folder(let folder) = location else { return false }
         return source?.supportsRecursiveListing(in: folder) == true
     }
@@ -562,22 +883,36 @@ public final class HomeBrowserView: NSView {
         return state
     }
 
+    /// Resume a live folder after its presentation host changes. Install its filter before
+    /// subscribing so even a synchronous cached listing restores the correct viewport.
+    public func resumeFolder(history: BrowserHistory, selection: String?, anchor: BrowserAnchor?,
+                             filter: BrowserFilter, includesSubfolders: Bool,
+                             selectionBookmark: BrowserSelection.Bookmark? = nil) {
+        guard case .folder = history.current else { return }
+        var state = FileTabNavigation(at: history.current)
+        state.history = history
+        state.selection = selection
+        state.anchor = anchor
+        state.includesSubfolders = includesSubfolders
+        activateFileTab(state, initialFilter: filter, selectionBookmark: selectionBookmark)
+    }
+
     /// A tab switch replaces the navigation state even when both tabs point at the same path.
-    func activateFileTab(_ state: FileTabNavigation, selecting: String? = nil) {
+    func activateFileTab(_ state: FileTabNavigation, selecting: String? = nil, initialFilter: BrowserFilter? = nil,
+                         selectionBookmark: BrowserSelection.Bookmark? = nil) {
         history = state.history
+        collection.setFoldersFolded(false)
+        folderSection = FolderSectionPosition(location: location)
         includesSubfolders = state.includesSubfolders && canIncludeSubfolders
         hasShown = true
-        unavailable = []
-        unseen = []
-        paired = []
-        facts = [:]
+        tab.cards.resetPlace()
         let keepAnchor = selecting == nil || selecting == state.selection
         pendingSelection = selecting ?? state.selection
         pendingAnchor = keepAnchor ? state.anchor : nil
         pendingScroll = keepAnchor && state.anchor == nil ? state.history.scroll(for: location) ?? 0 : nil
         restoredScroll = pendingAnchor != nil
         if lastLoaded == location { lastLoaded = nil }
-        load()
+        load(initialFilter: initialFilter, selectionBookmark: selectionBookmark)
     }
 
     /// Opens `location` and selects `selecting` there (nil: what was selected there last time). The folder already on
@@ -613,10 +948,7 @@ public final class HomeBrowserView: NSView {
             hasShown = true
         }
         includesSubfolders = false
-        unavailable = []
-        unseen = []
-        paired = []
-        facts = [:]
+        tab.cards.resetPlace()
         pendingSelection = selecting ?? history.selection(for: location)
         pendingScroll = selecting == nil && anchor == nil ? history.scroll(for: location) : nil
         pendingAnchor = anchor
@@ -640,54 +972,21 @@ public final class HomeBrowserView: NSView {
             }
             pendingScroll = nil
         }
-        if !isListing { subscribe(generation) }
+        if !listingLoader.isListing { subscribe() }
         onLocation?(location)
         onMoved?(location)
         // Its listing is complete as it is: the sidebar may list the path now.
         onListingComplete?(location, listing?.entries ?? [])
     }
 
-    /// The source's listings of the place on screen, as they come, until the next move (`generation`).
-    private func subscribe(_ generation: Int) {
-        guard let source else { return }
-        let stream: AsyncThrowingStream<BrowserListing, Error>
-        if includesSubfolders, case .folder(let folder) = location {
-            stream = source.listRecursively(in: folder)
-        } else {
-            stream = source.list(location)
+    /// The source's listings of the place on screen, as they come, until the next move.
+    private func subscribe() {
+        guard tab.phase != .closed, let source else { return }
+        tab.subscribe(from: source, recursive: includesSubfolders) { [weak self] change in
+            self?.present(change)
+        } onFailure: { [weak self] error in
+            self?.listFailed(error)
         }
-        isListing = true
-        listTask = Task { @MainActor [weak self] in
-            do {
-                for try await listing in stream {
-                    guard let self, self.generation == generation else { return }
-                    self.received(listing)
-                }
-                if let self, self.generation == generation { self.isListing = false }
-            } catch {
-                guard let self, self.generation == generation else { return }
-                self.isListing = false
-                self.listFailed(error)
-            }
-        }
-    }
-
-    /// The stream of the place on screen is still open (`subscribe`).
-    private var isListing = false
-
-    /// A listing from the source's stream: the one already on screen again (the kept listing drawn at the move, then
-    /// delivered by the stream) changes nothing.
-    private func received(_ new: BrowserListing) {
-        if new.complete, hasComplete, let listing, listing.complete, listing.more == new.more,
-           listing.entries == new.entries {
-            // The share's listing is the one kept: nothing to redraw, the checking ends.
-            if listing.isProvisional, !new.isProvisional {
-                self.listing = new
-                endChecking(new)
-            }
-            return
-        }
-        apply(new)
     }
 
     /// The listing on screen was kept by the app and is not checked yet (`BrowserListing.isProvisional`).
@@ -706,12 +1005,12 @@ public final class HomeBrowserView: NSView {
     /// The window closes: no more listing, timers or toasts.
     public func stop() {
         generation += 1
-        listTask?.cancel()
-        isListing = false
-        orderCount += 1
-        orderPending = nil
+        tab.transition(to: .closed)
         loadingTask?.cancel()
         toast.hide()
+        cancelPilotImages()
+        marginTask?.cancel()
+        pendingMargin = nil
         slowTask?.cancel()
         loading.run(false)
         skeleton.stop()
@@ -727,9 +1026,13 @@ public final class HomeBrowserView: NSView {
     /// The location on screen listed again, its selection, scroll and name filter kept (the app's list changed).
     public func reload() {
         freeSpaceAsked.remove(location)
+        let scroll = scrollOffset
+        let anchor = usesPilotPresentation ? self.anchor : nil
         rememberPlace()
         pendingSelection = selectedID
-        pendingScroll = scroll.contentView.bounds.origin.y
+        pendingAnchor = anchor
+        pendingScroll = anchor == nil ? scroll : nil
+        restoredScroll = anchor != nil
         load(keepingFilter: true)
     }
 
@@ -745,70 +1048,67 @@ public final class HomeBrowserView: NSView {
             onBackToFileTab()
             return
         }
-        rememberPlace()
-        guard history.back() else { return }
-        restorePlace()
+        navigate(.back)
     }
 
     public func goForward() {
-        rememberPlace()
-        guard history.forward() else { return }
-        restorePlace()
+        navigate(.forward)
+    }
+
+    public var pilotSelectionRevision: Int { collection.selection.revision }
+    public var pilotSelectionCount: Int { collection.visibleSelectionCount }
+
+    public func openSelectedEntry() {
+        if let index = actionableSelectedIndex { activate(entries[index].id, .open) }
     }
 
     public func goUp() {
         guard case .folder(let url) = location else { return }
-        rememberPlace()
-        includesSubfolders = false
-        pendingSelection = history.up(parent: source?.parent(of: url) ?? .places)
-        pendingScroll = nil
-        load()
+        navigate(.up(parent: source?.parent(of: url) ?? .places))
     }
 
-    /// The place's remembered selection and scroll, once its entries come.
-    private func restorePlace() {
+    private func navigate(_ move: BrowserTab.Move) {
+        pendingAnchor = nil
+        restoredScroll = false
+        guard let arrival = tab.navigate(move, offset: scrollOffset) else { return }
         includesSubfolders = false
-        pendingSelection = history.selection(for: location)
-        pendingScroll = history.scroll(for: location)
+        pendingSelection = arrival.selection
+        pendingScroll = arrival.scroll
         load()
     }
 
     private func rememberPlace() {
         pendingAnchor = nil
         restoredScroll = false
-        history.remember(selection: selectedID, scroll: scroll.contentView.bounds.origin.y)
+        history.remember(selection: selectedID, scroll: scrollOffset)
     }
 
-    private func load(keepingFilter: Bool = false) {
+    private func load(keepingFilter: Bool = false, initialFilter: BrowserFilter? = nil,
+                      selectionBookmark: BrowserSelection.Bookmark? = nil) {
+        guard tab.phase != .closed else { return }
+        if folderSection.location != location { folderSection = FolderSectionPosition(location: location) }
         generation += 1
         let generation = generation
-        listTask?.cancel()
-        isListing = false
+        tab.resetListing(keepingFilter: keepingFilter)
+        collection.resumeSelection(selectionBookmark)
         siblingTask?.cancel()
         dropSiblingLists()
-        orderCount += 1
-        orderPending = nil
         loadingTask?.cancel()
-        listing = nil
-        hasComplete = false
+        cancelPilotImages()
+        revealPendingPilotSelection = false
         anchorsNextShow = false
-        footerText = ("", nil)
-        containerCount = 0
         askFreeSpace()
         // A filter is for the place it was set in: a move starts with everything shown. The progress pill was the old
         // folder's: it goes out at once (a reload of the same place keeps both).
         if !keepingFilter {
-            filter = BrowserFilter()
-            toolbar.filterText = ""
+            if let initialFilter { filter = initialFilter }
+            toolbar.filterText = filter.text
             resetProgress()
         }
-        dateSections = nil
-        selectedID = nil
-        selectedIDs.removeAll()
-        selectionAnchor = nil
         endRename()
         hideMessage()
-        setEntries([])
+        reportSelection()
+        tile()
         scroll.contentView.scroll(to: .zero)
         toolbar.show(subtitle: "")
         loadingTask = Task { @MainActor [weak self] in
@@ -817,24 +1117,22 @@ public final class HomeBrowserView: NSView {
             self.toolbar.show(subtitle: "Loading…")
         }
         if case .source(let id) = location { info = source?.info(for: id) } else { info = nil; lastBrowsed = location }
-        sortChoice = BrowserSortChoice(current: source?.sort(for: location) ?? .standard)
-        // A saved sort by date or size: the names in Finder's order until the dates and sizes come, then once in it.
-        heldSort = sort.key == .name ? nil : .standard
+        collection.beginOrder(source?.sort(for: location) ?? .standard)
         cardStyle = source?.cardStyle(for: location) ?? .posters
-        summaries = [:]
+        tab.cards.resetSummaries()
         givenUp = []
+        tab.listingEmptyHint = info?.emptyHint
         showPage(info?.page)
         if page != nil {
             // A page lists nothing: it is complete as it is.
             loadingTask?.cancel()
-            listing = BrowserListing(entries: [], complete: true)
-            hasComplete = true
+            collection.accept(BrowserListing(entries: [], complete: true))
             slowTask?.cancel()
             updateLoading()
         } else {
             startSlowWatch(generation)
             updateLoading()
-            subscribe(generation)
+            subscribe()
         }
         updateBar()
         if !keepingFilter { takeKeysBack() }
@@ -846,8 +1144,12 @@ public final class HomeBrowserView: NSView {
         onMoved?(location)
         // A place visited earlier: its kept listing now, in this turn, after the move was told (its completeness is
         // told to the sidebar after it), not after the stream's hops.
-        if !includesSubfolders, page == nil, self.generation == generation, let kept = source?.lastListing(for: location), kept.complete {
+        if page == nil, self.generation == generation, let source,
+           let kept = listingLoader.cachedListing(from: source, at: location, recursive: includesSubfolders) {
+            tab.usingCachedListing = true
             apply(kept)
+        } else {
+            publishPilotListing()
         }
     }
 
@@ -903,7 +1205,7 @@ public final class HomeBrowserView: NSView {
             new.isHidden = false
             window?.makeFirstResponder(new)
         }
-        scroll.isHidden = new != nil || isShowingMessage
+        scroll.isHidden = usesPilotPresentation || new != nil || isShowingMessage
     }
 
     var isGridHidden: Bool { scroll.isHidden }
@@ -911,73 +1213,38 @@ public final class HomeBrowserView: NSView {
 
     /// The order entries go on screen in: `sort`, or until the complete listing that a sort by date or size needs, the
     /// held one (`heldSort`); nil shows none.
-    private var shownSort: BrowserSort? { sort.key == .name || hasComplete ? sort : heldSort }
+    private var shownSort: BrowserSort? { collection.shownSort }
 
     /// Whether entries are on screen: a sort by date or size shows none until the complete listing, unless it was
     /// chosen over a grid that stays.
     private var isShowingEntries: Bool { shownSort != nil }
 
     private func apply(_ new: BrowserListing) {
-        // Names only after a complete listing (the one remembered, shown on Back): it has nothing the other lacks.
-        if !new.complete, hasComplete { return }
-        let before = shownSort
-        let checked = new.complete && !new.isProvisional && isChecking
-        listing = new
-        if checked { endChecking(new) }
-        if new.complete, !hasComplete {
-            hasComplete = true
-            // Pictures asked with names only are asked again: the app makes thumbnails of files whose date and size
-            // it knows.
+        if let change = tab.receive(new, fromStream: false) { present(change) }
+    }
+
+    private func present(_ change: BrowserTab.ListingChange) {
+        let new = change.input
+        if change.verified { endChecking(new) }
+        guard change.requiresLayout else { publishPilotListing(); return }
+        if change.firstComplete {
             lastWanted = []
             lastVisibleSent = []
             onListingComplete?(location, new.entries)
-            if before != nil, before != shownSort { anchorsNextShow = true }
+            if change.orderChanged { anchorsNextShow = true }
         }
         defer { updateLoading() }
-        guard let shownSort else { return }
-        if new.entries.count <= Self.orderInlineLimit, orderTask == nil {
-            orderCount += 1   // an older big order still on its way must not cover this one
-            show(Self.arrange(new, sort: shownSort, filter: filter, info: arrangeInfo), of: new)
-        } else if orderTask != nil {
-            orderPending = new
-        } else {
-            order(new, by: shownSort)
+        guard let shownSort else {
+            publishPilotListing()
+            return
+        }
+        collection.submit(new, sort: shownSort, info: arrangeInfo) { [weak self] arranged in
+            self?.show(arranged, of: new)
         }
     }
 
-    private func order(_ new: BrowserListing, by sort: BrowserSort) {
-        let count = orderCount, filter = filter, info = arrangeInfo
-        orderTask = Task { @MainActor [weak self] in
-            let arranged = await Task.detached(priority: .userInitiated) { Self.arrange(new, sort: sort, filter: filter, info: info) }.value
-            guard let self else { return }
-            self.orderTask = nil
-            if self.orderCount == count { self.show(arranged, of: new) }
-            if let next = self.orderPending {
-                self.orderPending = nil
-                self.apply(next)
-            }
-        }
-    }
-
-    /// A listing ready for the screen: ordered, filtered, split into containers and files, and summed up.
-    struct Arranged: Sendable {
-        var entries: [BrowserEntry]
-        var containers: Int
-        var footer: String
-        var state: String?
-        var dateSections: [(title: String, count: Int)]?
-        /// The order it is in.
-        var sort: BrowserSort
-    }
-
-    /// What arranging a source's list needs of its `info`: the footer's noun and whether it is under date headings.
-    struct ArrangeInfo: Sendable {
-        var noun: String?
-        var groupsByDate: Bool
-        var fileNoun = "photo"
-        var preservesOrder = false
-    }
-
+    typealias ArrangeInfo = BrowserCollection.Options
+    typealias Arranged = BrowserCollection.Snapshot
     private var arrangeInfo: ArrangeInfo {
         ArrangeInfo(noun: info?.noun, groupsByDate: info?.groupsByDate == true && shownSort?.key == .date,
                     fileNoun: files.noun, preservesOrder: info?.preservesOrder == true)
@@ -986,51 +1253,62 @@ public final class HomeBrowserView: NSView {
     /// Off the main actor for a big listing: nothing here touches the view.
     nonisolated static func arrange(_ listing: BrowserListing, sort: BrowserSort, filter: BrowserFilter,
                                     info: ArrangeInfo = ArrangeInfo(noun: nil, groupsByDate: false)) -> Arranged {
-        let ordered = filter.apply(info.preservesOrder ? listing.entries : sort.order(listing.entries))
-        let containers = ordered.firstIndex { $0.isFile } ?? ordered.count
-        let summary = BrowserSummary.footer(entries: listing.entries, filtered: filter.isActive ? ordered.count : nil,
-                                            complete: listing.complete, more: listing.more, noun: info.noun,
-                                            fileNoun: info.fileNoun)
-        let groups = info.groupsByDate ? DateGroups.sections(ordered.map(\.date), now: Date(), calendar: .current) : nil
-        return Arranged(entries: ordered, containers: containers, footer: summary.line, state: summary.state,
-                        dateSections: groups, sort: sort)
+        BrowserCollection.arrange(listing, sort: sort, filter: filter, info: info)
     }
 
     /// `listing`'s entries in order on screen, the selection and scroll kept or restored.
     private func show(_ arranged: Arranged, of new: BrowserListing) {
         loadingTask?.cancel()
-        let anchor = anchorsNextShow ? viewAnchor() : nil
+        let externalAnchor = anchorsNextShow && usesPilotPresentation ? pilotAnchor : nil
+        let anchor = anchorsNextShow && !usesPilotPresentation ? viewAnchor() : nil
         anchorsNextShow = false
-        let old = selectedID.flatMap { indexByID[$0] }
-        footerText = (arranged.footer, arranged.state)
-        containerCount = arranged.containers
-        dateSections = arranged.dateSections
-        setEntries(arranged.entries)
+        publishingPilotListing = usesPilotPresentation
+        let previous = collection.selection
+        collection.install(arranged, selecting: pendingSelection)
+        if entries.isEmpty { reportSelection() }
+        tile()
         if let field = renameField, indexByID[field.entryID] == nil { endRename() }
-        if let wanted = pendingSelection, indexByID[wanted] != nil {
-            pendingSelection = nil
-            select(id: wanted, scrolls: pendingScroll == nil && !restoredScroll)
-        } else if let id = selectedID, indexByID[id] != nil {
-            let remaining = selectedIDs.filter { indexByID[$0] != nil }
-            if let selectionAnchor, indexByID[selectionAnchor] == nil { self.selectionAnchor = id }
-            applySelection(id, ids: remaining, scrolls: false)
-        } else if !entries.isEmpty {
-            select(id: entries[min(old ?? 0, entries.count - 1)].id, scrolls: false)
-        }
+        let restored = pendingSelection != nil && selectedID == pendingSelection
+        if restored { pendingSelection = nil }
+        reflectSelection(previous, scrolls: restored && pendingScroll == nil && !restoredScroll)
+        publishingPilotListing = false
         // A scroll remembered for the place is for its own order, not the held one.
-        if let y = pendingScroll, !entries.isEmpty, arranged.sort == sort {
+        if usesPilotPresentation {
+            publishPilotListing(keeping: externalAnchor, presentedSort: arranged.sort, more: new.more)
+        } else if let y = pendingScroll, !entries.isEmpty, arranged.sort == sort {
             pendingScroll = nil
             scrollGrid(to: y)
-        } else if let anchor, let i = indexByID[anchor.id] {
-            scrollGrid(to: grid.frame(of: i).minY - anchor.offset)
+        } else if let anchor, let i = indexByID[anchor.id], let frame = gridFrame(for: i) {
+            scrollGrid(to: frame.minY - anchor.offset)
         } else if let saved = pendingAnchor, arranged.sort == sort, indexByID[saved.id] != nil || !new.more {
             // The entry, or once the names are all there, the one at its index; none, the top.
             pendingAnchor = nil
-            if let i = saved.target(count: entries.count, index: { indexByID[$0] }) {
-                scrollGrid(to: grid.frame(of: i).minY + savedAnchorInset - CGFloat(saved.offset))
+            if let i = saved.target(count: entries.count, index: { indexByID[$0] }), let frame = gridFrame(for: i) {
+                scrollGrid(to: frame.minY + savedAnchorInset - CGFloat(saved.offset))
             }
         }
         updateSubtitle()
+    }
+
+    private func publishPilotListing(keeping anchor: BrowserAnchor? = nil,
+                                     presentedSort: BrowserSort? = nil, more: Bool? = nil) {
+        guard usesPilotPresentation, !pilotPaused, !isHiddenOrHasHiddenAncestor else { return }
+        imageDemand.invalidate()
+        onPilotListing?()
+        let inPlaceOrder = (presentedSort ?? shownSort) == sort
+        if let y = pendingScroll, !entries.isEmpty, inPlaceOrder {
+            pendingScroll = nil
+            onPilotRestore?(nil, y)
+        } else if let anchor, indexByID[anchor.id] != nil {
+            onPilotRestore?(anchor, pilotScroll)
+        } else if let saved = pendingAnchor, inPlaceOrder,
+                  indexByID[saved.id] != nil || !(more ?? namesPending) {
+            pendingAnchor = nil
+            onPilotRestore?(pilotViewportAnchor(saved), pilotScroll)
+        } else if revealPendingPilotSelection, let selectedID {
+            onPilotReveal?(selectedID)
+        }
+        revealPendingPilotSelection = false
     }
 
     /// The selected card when it is in view, else the first card in view, and how far below the view's top it is; none
@@ -1039,12 +1317,13 @@ public final class HomeBrowserView: NSView {
         guard scroll.contentView.bounds.origin.y > 0 else { return nil }
         let visible = visibleIDs
         guard let id = selectedID.flatMap({ visible.contains($0) ? $0 : nil }) ?? visible.first,
-              let i = indexByID[id] else { return nil }
-        return (id, grid.frame(of: i).minY - scroll.contentView.bounds.origin.y)
+              let i = indexByID[id], let frame = gridFrame(for: i) else { return nil }
+        return (id, frame.minY - scrollOffset)
     }
 
     /// Under the path: while names come, how many; else the selected card; else the footer line.
     private func updateSubtitle() {
+        refreshWorkspaceControls(selectionChanged: true)
         reportSelection()
         let loading = listing?.more == true ? listing?.entries.count : nil
         var line = loading.map { "Loading… \(BrowserSummary.number($0))" } ?? footerText.line
@@ -1060,7 +1339,7 @@ public final class HomeBrowserView: NSView {
         statusLabel.stringValue = status
         statusLabel.toolTip = status.isEmpty ? nil : status
         statusRow.isHidden = statusLabel.stringValue.isEmpty
-        statusBar.isHidden = statusRow.isHidden && pathRow.isHidden
+        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
     }
 
     /// The path bar from the crumbs: under a folder and the places, not on a source's page.
@@ -1073,8 +1352,8 @@ public final class HomeBrowserView: NSView {
             item.image = Self.pathIcon(crumbs[i].location == .places ? .places : i == 1 ? .volume : .folder)
             return item
         }
-        pathRow.isHidden = crumbs.isEmpty
-        statusBar.isHidden = statusRow.isHidden && pathRow.isHidden
+        pathRow.isHidden = crumbs.isEmpty || toolbar.embeddedSearch != nil
+        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
     }
 
     private enum PathIcon { case places, volume, folder }
@@ -1135,6 +1414,15 @@ public final class HomeBrowserView: NSView {
     /// The line under the bar until the complete listing; the skeleton while nothing is on screen.
     private func updateLoading() {
         let failed = isShowingMessage
+        if usesPilotPresentation {
+            message.isHidden = true
+            hint.isHidden = true
+            loading.run(false)
+            skeleton.isHidden = true
+            skeleton.stop()
+            slowTask?.cancel()
+            return
+        }
         let empty = hasComplete && entries.isEmpty && !failed && page == nil && !(info?.emptyHint.isEmpty ?? true)
             && !filter.isActive
         hint.stringValue = info?.emptyHint ?? ""
@@ -1192,28 +1480,37 @@ public final class HomeBrowserView: NSView {
     /// (a relist behind the grid failed: the share dropped) the grid stays and the failure is a toast.
     private func listFailed(_ error: Error) {
         loadingTask?.cancel()
-        guard case .folder(let url) = location else { return }
+        guard case .folder(let url) = location else {
+            publishPilotListing()
+            updateLoading()
+            return
+        }
         if hasComplete {
             // A kept listing stays, unchecked: the toast says why, the checking line goes.
-            listing?.isProvisional = false
             showToast("Could not list \(url.lastPathComponent): \(error.localizedDescription)")
             updateSubtitle()
+            publishPilotListing()
             return updateLoading()
         }
         toolbar.show(subtitle: "")
         message.show(title: url.lastPathComponent, reason: error.localizedDescription, detail: url.path,
                      hints: ["⌘↑ Up", "⌘[ Back"])
-        message.isHidden = false
+        pilotError = usesPilotPresentation
+        message.isHidden = pilotError
         scroll.isHidden = true
+        publishPilotListing()
         updateLoading()
     }
 
     private func hideMessage() {
+        tab.listingFailureReason = nil
+        pilotError = false
         message.isHidden = true
-        scroll.isHidden = page != nil
+        scroll.isHidden = usesPilotPresentation || page != nil
     }
 
-    var isShowingMessage: Bool { !message.isHidden }
+    var isShowingMessage: Bool { tab.listingFailureReason != nil }
+    private var pilotError = false
     var messageTexts: [String] { message.texts }
 
     // MARK: Progress
@@ -1365,11 +1662,13 @@ public final class HomeBrowserView: NSView {
     /// Home's other tab shows in a visible window: the browser hidden keeps still.
     public override func viewDidHide() {
         super.viewDidHide()
+        if usesPilotPresentation { cancelPilotImages() }
         updateMotion()
     }
 
     public override func viewDidUnhide() {
         super.viewDidUnhide()
+        publishPilotListing()
         if tilesWhenShown {
             tilesWhenShown = false
             needsLayout = true
@@ -1385,14 +1684,14 @@ public final class HomeBrowserView: NSView {
     /// skeleton, and the waiting cards in view, the first `shimmerCap` of them in the grid's order (the margin's and
     /// the pool's keep still).
     private func updateMotion() {
-        let onScreen = isWindowVisible && !isHiddenOrHasHiddenAncestor
+        let onScreen = !usesPilotPresentation && isWindowVisible && !isHiddenOrHasHiddenAncestor
         loading.mayMove = onScreen
         skeleton.mayMove = onScreen
         var slots = onScreen ? Self.shimmerCap : 0
-        let visible = scroll.contentView.documentVisibleRect
+        let visible = cardsVisibleRect
         for i in live.keys.sorted() {
             guard let card = live[i] as? FolderCard else { continue }
-            let may = slots > 0 && card.isWaiting && grid.frame(of: i).intersects(visible)
+            let may = slots > 0 && card.isWaiting && gridFrame(for: i)?.intersects(visible) == true
             if may { slots -= 1 }
             card.mayShimmer = may
         }
@@ -1412,22 +1711,26 @@ public final class HomeBrowserView: NSView {
     // MARK: Rename and trash
 
     public var selectedEntry: BrowserEntry? {
-        guard let index = selectedIndex else { return nil }
-        var entry = entries[index]
-        if let latest = facts[entry.id] { entry.facts = latest }
-        return entry
+        guard let index = actionableSelectedIndex else { return nil }
+        return tab.cards.withLatestFacts(entries[index])
     }
 
-    /// The current selection in the listing's displayed order.
+    /// Selected entries in display order. A folded folder is only remembered for reopening the section.
     public var selectedEntries: [BrowserEntry] {
-        selectedIDs.compactMap { indexByID[$0] }.sorted().map { entries[$0] }
+        collection.selection.orderedActionableIndices(indexByID: indexByID, visibleFrom: gridEntryOffset).map { entries[$0] }
     }
 
     /// The name field over the selected card's title (F2, or the app's Rename… item).
     public func beginRename() {
-        guard let entry = selectedEntry, entry.canRename, let i = indexByID[entry.id] else { return }
+        if usesPilotPresentation {
+            guard !pilotPaused, let target = tab.pilotRenameTarget() else { return }
+            onPilotRename?(target.entry, target.index, target.selectionLength)
+            return
+        }
+        guard let entry = selectedEntry, entry.canRename, let i = indexByID[entry.id],
+              let frame = gridFrame(for: i) else { return }
         endRename()
-        document.scrollToVisible(grid.frame(of: i))
+        document.scrollToVisible(frame)
         tile()
         let field = BrowserRenameField(entryID: entry.id, name: entry.name, isFile: entry.kind == .file)
         field.onCommit = { [weak self] in self?.commitRename() }
@@ -1438,9 +1741,17 @@ public final class HomeBrowserView: NSView {
         field.beginEditing()
     }
 
+    /// The page can submit a new name but never supplies a filesystem path.
+    public func commitPilotRename(id: String, revision: Int, name: String) async throws {
+        guard usesPilotPresentation, !pilotPaused, let source else { throw CancellationError() }
+        guard let result = try await tab.commitPilotRename(id: id, revision: revision, name: name,
+                                                           rename: { try await source.rename($0, to: $1) }) else { return }
+        if let selecting = result.selecting { pendingSelection = selecting }
+        apply(result.listing)
+    }
+
     private func placeRenameField() {
-        guard let field = renameField, let i = indexByID[field.entryID] else { return }
-        let slot = grid.frame(of: i)
+        guard let field = renameField, let i = indexByID[field.entryID], let slot = gridFrame(for: i) else { return }
         let y: CGFloat
         if let card = live[indexByID[field.entryID] ?? -1], card.nameFrame != .zero {
             let name = card.nameFrame
@@ -1503,7 +1814,8 @@ public final class HomeBrowserView: NSView {
     /// The selected card to the Trash (⌘⌫, or the app's Move to Trash item); the next one is selected after.
     public func trashSelected() {
         guard let entry = selectedEntry, entry.canTrash, let i = indexByID[entry.id] else { return }
-        let next = entries.indices.contains(i + 1) ? entries[i + 1].id : i > 0 ? entries[i - 1].id : nil
+        let next = entries.indices.contains(i + 1) ? entries[i + 1].id
+            : i > gridEntryOffset ? entries[i - 1].id : nil
         let generation = generation
         Task { @MainActor [weak self] in
             guard let source = self?.source else { return }
@@ -1526,7 +1838,6 @@ public final class HomeBrowserView: NSView {
         change(&new)
         guard new != filter else { return }
         filter = new
-        orderCount += 1
         if let listing { apply(listing) }
     }
 
@@ -1535,31 +1846,14 @@ public final class HomeBrowserView: NSView {
     func sortKeyChosen(_ key: BrowserSort.Key) {
         guard sortKeys.contains(key) else { return }
         let before = shownSort
-        source?.setSort(sortChoice.choose(key), for: location)
-        heldSort = hasComplete ? nil : before
+        source?.setSort(collection.chooseSort(key), for: location)
         toolbar.show(sort: sort, keys: sortKeys)
         listHeader?.sort = sort
+        refreshWorkspaceControls()
         if shownSort != before {
-            orderCount += 1
             if let listing { apply(listing) }
         }
         if shownSort != sort { toolbar.show(subtitle: "Loading…") } else { updateSubtitle() }   // back to the order shown
-    }
-
-    private func setEntries(_ new: [BrowserEntry]) {
-        let new = new.map { entry -> BrowserEntry in
-            guard let i = indexByID[entry.id], entries.indices.contains(i), entries[i].url == entry.url,
-                  let previous = entries[i].lastViewedAt,
-                  entry.lastViewedAt.map({ $0 < previous }) ?? true else { return entry }
-            var value = entry
-            value.lastViewedAt = previous
-            return value
-        }
-        entries = new
-        indexByID = Dictionary(new.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        indicesByURL = Dictionary(grouping: Array(new.indices), by: { new[$0].url })
-        if new.isEmpty { reportSelection() }
-        tile()
     }
 
     /// Sort menu fields here: a folder's three, a source's own, none at the places or on a page.
@@ -1673,41 +1967,34 @@ public final class HomeBrowserView: NSView {
     // MARK: Selection
 
     func select(id: String, scrolls: Bool = true) {
-        selectionAnchor = id
-        applySelection(id, ids: [id], scrolls: scrolls)
+        changeSelection(.single, id: id, scrolls: scrolls)
     }
 
     private func selectRange(to id: String, extending: Bool = false, scrolls: Bool = true) {
-        guard let anchor = selectionAnchor.flatMap({ indexByID[$0] }), let end = indexByID[id] else {
-            select(id: id, scrolls: scrolls)
-            return
-        }
-        let range = min(anchor, end)...max(anchor, end)
-        let ids = Set(entries[range].map(\.id))
-        applySelection(id, ids: extending ? selectedIDs.union(ids) : ids, scrolls: scrolls)
+        changeSelection(extending ? .extendingRange : .range, id: id, scrolls: scrolls)
     }
 
-    private func toggleSelection(_ id: String) {
-        var ids = selectedIDs
-        if ids.remove(id) != nil {
-            let last = ids.compactMap { indexByID[$0] }.max().map { entries[$0].id }
-            let primary = selectedID == id ? last : selectedID
-            selectionAnchor = primary
-            applySelection(primary, ids: ids, scrolls: false)
-        } else {
-            ids.insert(id)
-            selectionAnchor = id
-            applySelection(id, ids: ids, scrolls: false)
-        }
+    private func changeSelection(_ action: BrowserCollection.SelectionAction, id: String? = nil, scrolls: Bool) {
+        let previous = collection.selection
+        guard collection.select(action, id: id, visibleFrom: action == .single ? 0 : gridEntryOffset) else { return }
+        reflectSelection(previous, scrolls: scrolls)
     }
 
-    private func applySelection(_ id: String?, ids: Set<String>, scrolls: Bool) {
-        selectedID = id
-        selectedIDs = ids
+    private func reflectSelection(_ previous: BrowserSelection, scrolls: Bool) {
+        let selection = collection.selection
+        let previousID = previous.primaryID, previousRevision = previous.revision
+        let id = selection.primaryID
+        let ids = selection.ids
+        if usesPilotPresentation, previousID != id { pilotSelectionImage = nil }
+        if previousRevision != selection.revision { patchPilot() }
+        if usesPilotPresentation, scrolls, let id {
+            if publishingPilotListing { revealPendingPilotSelection = true }
+            else if !pilotPaused { onPilotReveal?(id) }
+        }
         for card in live.values { card.isSelected = ids.contains(card.item.id) }
-        if scrolls, let id, let i = indexByID[id] {
-            let frame = grid.frame(of: i)
+        if !usesPilotPresentation, scrolls, let id, let i = indexByID[id], let frame = gridFrame(for: i) {
             let clearance = gridOverlayTop + (listHeader?.isHidden == false ? ListHeader.height : 0)
+                + (hasFolderSectionControls ? grid.metrics.headerHeight : 0)
             document.scrollToVisible(CGRect(x: frame.minX, y: frame.minY - clearance - 8, width: frame.width,
                                             height: frame.height + clearance + 16))
         }
@@ -1728,13 +2015,35 @@ public final class HomeBrowserView: NSView {
         restoredScroll = false
     }
 
-    private var selectedIndex: Int? { selectedID.flatMap { indexByID[$0] } }
+    private func visibleIndex(of id: String) -> Int? {
+        guard let index = indexByID[id], index >= gridEntryOffset else { return nil }
+        return index
+    }
+
+    private func actionableSelection() -> Set<String> {
+        collection.selection.actionableIDs(indexByID: indexByID, visibleFrom: gridEntryOffset)
+    }
+
+    private var actionableSelectedIndex: Int? {
+        collection.selection.actionableIndex(indexByID: indexByID, visibleFrom: gridEntryOffset)
+    }
+
+    public override func selectAll(_ sender: Any?) {
+        guard selectAllVisibleEntries() else { return super.selectAll(sender) }
+    }
+
+    private func selectAllVisibleEntries() -> Bool {
+        guard allowsMultipleSelection, page == nil else { return false }
+        dropRestore()
+        changeSelection(.all, scrolls: false)
+        return true
+    }
 
     // MARK: Opening
 
     /// A folder or an archive is entered here; a file, or anything in a new tab or window, goes to the app.
     private func activate(_ id: String, _ click: HomeClick) {
-        guard let entry = indexByID[id].map({ entries[$0] }) else { return }
+        guard let entry = visibleIndex(of: id).map({ entries[$0] }) else { return }
         if entry.isContainer, click == .open {
             show(.folder(entry.url), selecting: nil)
         } else {
@@ -1743,28 +2052,18 @@ public final class HomeBrowserView: NSView {
     }
 
     private func clicked(_ id: String, middle: Bool, flags: NSEvent.ModifierFlags, clickCount: Int) {
-        let modifiers = flags.intersection([.command, .shift, .option, .control])
-        if allowsMultipleSelection, !middle, clickCount == 1 {
-            switch modifiers {
-            case [.shift], [.shift, .command]:
-                dropRestore()
-                selectRange(to: id, extending: modifiers.contains(.command), scrolls: false)
-                return
-            case [.command]:
-                dropRestore()
-                toggleSelection(id)
-                return
-            default: break
-            }
+        let action = BrowserCardCommand(multiple: allowsMultipleSelection, middle: middle,
+            command: flags.contains(.command), shift: flags.contains(.shift), double: clickCount > 1,
+            otherModifiers: !flags.intersection([.option, .control]).isEmpty)
+        applyCardCommand(action, id: id)
+    }
+
+    private func applyCardCommand(_ action: BrowserCardCommand, id: String) {
+        if let selection = action.selection {
+            dropRestore()
+            changeSelection(selection, id: id, scrolls: false)
         }
-        if middle || flags.contains(.shift) || flags.contains(.command) {
-            activate(id, HomeClick.from(shift: flags.contains(.shift), command: flags.contains(.command), middle: middle,
-                                        supportsTabs: true))
-            return
-        }
-        dropRestore()
-        select(id: id, scrolls: false)
-        if clickCount > 1 { activate(id, .open) }
+        if let open = action.open { activate(id, open) }
     }
 
     // MARK: Keys
@@ -1811,6 +2110,7 @@ public final class HomeBrowserView: NSView {
         let command = flags.contains(.command)
         // ⌘ alone: ⇧⌘[ / ⇧⌘] are the window's tab steps, ⌥⌘↑ and the like belong to others.
         if command, flags != .command, [33, 30, 125, 126, 51].contains(event.keyCode) { return false }
+        if flags == .command, event.keyCode == 0, selectAllVisibleEntries() { return true }  // ⌘A
         if flags == .command, event.keyCode == 3 {   // ⌘F
             toolbar.focusFilter()
             return true
@@ -1828,15 +2128,15 @@ public final class HomeBrowserView: NSView {
         switch (event.keyCode, command) {
         case (126, true): goUp(); return true
         case (125, true):
-            if let id = selectedID { activate(id, .open) }
+            openSelectedEntry()
             return true
         case (33, true): goBack(); return true
         case (30, true): goForward(); return true
         case (51, true): trashSelected(); return true
         case (120, false): beginRename(); return true
         case (36, _), (76, _):
-            if let id = selectedID {
-                activate(id, HomeClick.from(shift: flags.contains(.shift), command: command, middle: false,
+            if let index = actionableSelectedIndex {
+                activate(entries[index].id, HomeClick.from(shift: flags.contains(.shift), command: command, middle: false,
                                             supportsTabs: true))
             }
             return true
@@ -1856,19 +2156,20 @@ public final class HomeBrowserView: NSView {
             }
             return true
         }
-        let current = selectedIndex ?? 0
+        let current = actionableSelectedIndex.map { $0 - gridEntryOffset } ?? (gridEntryOffset > 0 ? -1 : 0)
         let directions: [UInt16: GridLayout.Direction] = [123: .left, 124: .right, 125: .down, 126: .up]
         if let d = directions[event.keyCode] {
             // A photo whose picture cannot be made is gone past: its card stays, faint, for a click or Return.
-            var next = grid.neighbour(of: current, d)
-            while let candidate = next, entries.indices.contains(candidate), isUnavailable(entries[candidate]) {
-                next = grid.neighbour(of: candidate, d)
+            var next = current < 0 && grid.count > 0 ? 0 : grid.neighbour(of: current, d)
+            while let slot = next, isUnavailable(entries[slot + gridEntryOffset]) {
+                next = grid.neighbour(of: slot, current < 0 ? .right : d)
             }
             if let next {
+                let index = next + gridEntryOffset
                 if allowsMultipleSelection, flags == [.shift] {
                     dropRestore()
-                    selectRange(to: entries[next].id)
-                } else { select(index: next) }
+                    selectRange(to: entries[index].id)
+                } else { select(index: index) }
             }
             return true
         }
@@ -1877,11 +2178,19 @@ public final class HomeBrowserView: NSView {
         let prefix = typeSelect.type(text, at: event.timestamp)
         // A longer prefix may still match the card selected now; a new one starts after it.
         let start = prefix.count > 1 ? current : current + 1
-        if let i = BrowserTypeSelect.match(prefix, in: entries.map(\.name), from: start) { select(index: i) }
+        if let i = BrowserTypeSelect.match(prefix, in: entries.dropFirst(gridEntryOffset).map(\.name), from: max(0, start)) {
+            select(index: i + gridEntryOffset)
+        }
         return true
     }
 
     // MARK: Cards
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let changedWidth = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if changedWidth, workspaceControls?.isHidden == false { updateTopInset() }
+    }
 
     public override func layout() {
         super.layout()
@@ -1908,7 +2217,7 @@ public final class HomeBrowserView: NSView {
         // In the list the headings go inside its container, between the folders' rows and the files' (owner,
         // 2026-10-23).
         let both = containerCount > 0 && files > 0
-        return [GridSection(kind: .collections, count: containerCount, title: both ? "Folders" : nil),
+        return [GridSection(kind: .collections, count: containerCount - gridEntryOffset, title: both ? "Folders" : nil),
                 GridSection(kind: .photos, count: files,
                             title: both ? "\(self.files.heading) · \(BrowserSummary.number(files))" : nil)]
     }
@@ -1916,6 +2225,8 @@ public final class HomeBrowserView: NSView {
     /// Cards for the rows in view and a screen either side; the others go back to their pool. `atLeast`: the second
     /// pass after a legacy scroller came keeps the first pass's height, so the scroller stays (below).
     func tile(atLeast: CGFloat = 0) {
+        if usesPilotPresentation { return }
+        if atLeast == 0, (workspaceControls?.isHidden == false) != usesFileViewAppearance { updateTopInset() }
         let viewportWidth = scroll.contentSize.width > 0 ? scroll.contentSize.width : bounds.width
         let expandedTable = shownCardStyle(width: viewportWidth) == .list && availableTableColumns != TableColumn.standard
         if scroll.hasHorizontalScroller != expandedTable { scroll.hasHorizontalScroller = expandedTable }
@@ -1923,6 +2234,12 @@ public final class HomeBrowserView: NSView {
             ? max(viewportWidth, ListColumns.minimumWidth(for: availableTableColumns, metrics: self.metrics) + 2 * GridMetrics().collectionEdge)
             : viewportWidth
         gridWidth = width
+        if scroll.drawsBackground != usesFileViewAppearance {
+            scroll.backgroundColor = usesFileViewAppearance ? FileViewPalette.background : .clear
+            scroll.drawsBackground = usesFileViewAppearance
+        }
+        let previousGridEntryOffset = gridEntryOffset
+        gridEntryOffset = hasFolderSectionControls && folderSection.beforeCollapse != nil ? containerCount : 0
         sections = makeSections()
         var metrics = self.metrics
         metrics.top = gridTop
@@ -1930,8 +2247,10 @@ public final class HomeBrowserView: NSView {
         let shownStyle = shownCardStyle(width: width)
         let showsListHeader = shownStyle == .list && !entries.isEmpty && isShowingEntries
         if showsListHeader { metrics.top += ListHeader.height }
+        // The header remains when its rows are absent from GridLayout.
+        if gridEntryOffset > 0 { metrics.top += metrics.headerHeight }
         grid = GridLayout(sections: sections, width: width, target: cardSize, names: shownNames, style: shownStyle,
-                          fileAspect: files.aspect, factsLine: files.factsLine, metrics: metrics)
+                          fileAspect: gridPhotoAspect, factsLine: files.factsLine && showsInlineData, metrics: metrics)
         // At least the view's height less the inset AppKit gives the scroll view under the toolbar: as tall as the
         // whole view, a grid that fits scrolled by that inset and kept a legacy scroller (a mouse plugged in).
         let insets = scroll.contentInsets
@@ -1947,7 +2266,8 @@ public final class HomeBrowserView: NSView {
             if atLeast == 0, scroll.contentSize.width != viewportWidth { return tile(atLeast: height) }
         }
         let visible = scroll.contentView.documentVisibleRect
-        let range = grid.indices(in: visible, margin: max(visible.height, 1))
+        let slots = grid.indices(in: visible, margin: max(visible.height, 1))
+        let range = (slots.lowerBound + gridEntryOffset)..<(slots.upperBound + gridEntryOffset)
         // A card goes with its entry to the entry's slot now (a new order, a filter, names before it), its picture and
         // closures kept; one whose entry left the range, or whose slot is of the other kind now, goes back to its pool.
         let wantedIDs = Set(lastWanted)
@@ -1986,20 +2306,23 @@ public final class HomeBrowserView: NSView {
             let card = live[i]!
             (card as? FolderCard)?.showsSortDate = (shownSort ?? sort).key == .date
             card.fileNoun = files.noun
-            let section = grid.section(of: i)
+            card.usesFileViewAppearance = usesFileViewAppearance
+            card.showsFileViewData = showsInlineData
+            let slot = i - gridEntryOffset
+            let section = grid.section(of: slot)
             if let photo = card as? PhotoCard {
                 photo.style = style
                 // `auto`: under the picture where the slots are wide enough, else the band on hover.
                 photo.names = shownNames == .auto && grid.namesBelow(inSection: section) ? .below : shownNames
-                photo.aspect = files.aspect
-                photo.showsFacts = files.facts
-                photo.showsFactsLine = files.factsLine
+                photo.aspect = gridPhotoAspect
+                photo.showsFacts = files.facts && showsInlineData
+                photo.showsFactsLine = files.factsLine && showsInlineData
                 photo.showsNames = grid.showsNames(inSection: section)
             } else if let collection = card as? CollectionCard {
                 let isFavorite = location == .source(HomeFavorites.sourceID)
                 collection.names = isFavorite ? .below : names
                 collection.showsNameAsCover = isFavorite
-                collection.coverHeight = grid.pictureFrame(of: i).height
+                collection.coverHeight = grid.pictureFrame(of: slot).height
             } else if let file = card as? FileCard {
                 file.aspect = files.aspect
                 if file.metrics != grid.metrics { file.metrics = grid.metrics }
@@ -2010,12 +2333,13 @@ public final class HomeBrowserView: NSView {
                 row.selectedColumns = availableTableColumns
             }
             // Straight to the slot: a view's frame animates only in an animation group that allows it (the sidebar's).
-            card.frame = grid.frame(of: i)
+            card.frame = grid.frame(of: slot)
         }
         if newlyConfigured {
             lastWanted = []
             lastVisibleSent = []
         }
+        refreshWorkspaceControls(selectionChanged: previousGridEntryOffset != gridEntryOffset)
         placeHeaders()
         placeListHeader(showsListHeader, width: width)   // over the rows just made: it stays at the top
         let summary = footerText.state.map { [footerText.line, $0] } ?? [footerText.line]
@@ -2035,7 +2359,7 @@ public final class HomeBrowserView: NSView {
     private func kind(of i: Int) -> CardKind {
         let entry = entries[i]
         let style = shownCardStyle(width: gridWidth)
-        guard !entry.isFile else { return style == .list ? .row : style == .cards ? .file : .photo }
+        guard !entry.isFile else { return style == .list ? .row : style == .cards && !usesFileViewAppearance ? .file : .photo }
         if location == .source(HomeFavorites.sourceID) { return .collection }
         guard entry.kind == .folder || entry.kind == .archive else { return .collection }
         switch style {
@@ -2068,22 +2392,202 @@ public final class HomeBrowserView: NSView {
         if let row = card as? ListRow { rowPool.append(row) }
     }
 
+    private func updateWorkspaceControls(inset topInset: CGFloat) -> CGFloat {
+        guard usesFileViewAppearance, !usesPilotPresentation else {
+            if workspaceControls?.isHidden == false { workspaceControls?.isHidden = true }
+            return 0
+        }
+        let controls: FileViewControls
+        if let workspaceControls {
+            controls = workspaceControls
+        } else {
+            controls = FileViewControls()
+            controls.translatesAutoresizingMaskIntoConstraints = false
+            controls.onShape = { [weak self] value in
+                guard let self else { return }
+                if let onStyle { onStyle(value) } else { style = value }
+            }
+            controls.onPresentation = { [weak self] value in self?.chooseCardStyle(value) }
+            controls.onNames = { [weak self] value in
+                guard let self else { return }
+                if let onNames { onNames(value) } else { names = value }
+            }
+            controls.onData = { [weak self] value in self?.showsCardData = value }
+            controls.onFavorite = { [weak self] in
+                guard let self, case .folder(let folder) = location else { return }
+                onToggleFolderFavorite?(folder)
+            }
+            controls.onInspector = { [weak self] in self?.onToggleFileViewInspector?() }
+            controls.onSort = { [weak self] key in self?.sortKeyChosen(key) }
+            controls.onZoom = { [weak self] value in
+                guard let self else { return }
+                if let onResize { onResize(.to(value)) }
+                else { cardSize = value }
+            }
+            addSubview(controls, positioned: .below, relativeTo: loading)
+            let top = controls.topAnchor.constraint(equalTo: topAnchor)
+            let height = controls.heightAnchor.constraint(equalToConstant: 0)
+            controls.isHidden = true
+            workspaceControls = controls
+            workspaceControlsTop = top
+            workspaceControlsHeight = height
+            NSLayoutConstraint.activate([top, height,
+                                         controls.leadingAnchor.constraint(equalTo: leadingAnchor),
+                                         controls.trailingAnchor.constraint(equalTo: trailingAnchor)])
+        }
+        if controls.isHidden {
+            controls.isHidden = false
+            refreshWorkspaceControls(selectionChanged: true)
+        }
+        let outerWidth = window?.contentView?.bounds.width ?? bounds.width
+        controls.inset = min(40, max(16, (outerWidth * 0.025).rounded()))
+        let height = controls.height(at: bounds.width)
+        if workspaceControlsHeight?.constant != height { workspaceControlsHeight?.constant = height }
+        if workspaceControlsTop?.constant != topInset { workspaceControlsTop?.constant = topInset }
+        return height
+    }
+
+    private func refreshWorkspaceControls(selectionChanged: Bool = false) {
+        guard let workspaceControls, usesFileViewAppearance, case .folder(let url) = location else { return }
+        let name = url.lastPathComponent
+        if workspaceFavoriteFolder != url {
+            workspaceFavoriteFolder = url
+            workspaceFavorite = isFolderFavorite?(url) ?? false
+        }
+        if selectionChanged {
+            workspaceSelectionCount = gridEntryOffset == 0 ? selectedIDs.count : actionableSelection().count
+        }
+        workspaceControls.show(.init(name: name.isEmpty ? url.path : name, folders: containerCount,
+                                     files: entries.count - containerCount, noun: files.noun, shape: style,
+                                     presentation: cardStyle, names: names, showsData: showsCardData,
+                                     selected: workspaceSelectionCount, favorite: workspaceFavorite,
+                                     favoriteEnabled: onToggleFolderFavorite != nil, inspector: isFileViewInspectorVisible,
+                                     inspectorEnabled: onToggleFileViewInspector != nil, sort: sort, sortKeys: sortKeys,
+                                     zoom: cardSize, zoomRange: cardSizeRange))
+    }
+
+    private var naturalFolderHeader: CGRect? {
+        guard hasFolderSectionControls else { return nil }
+        let metrics = grid.metrics
+        return grid.headerFrame(ofSection: 0)
+            ?? CGRect(x: 0, y: metrics.top - metrics.headerHeight, width: gridWidth, height: metrics.headerHeight)
+    }
+
+    private func pinnedFolderHeader(_ frame: CGRect, in visible: CGRect) -> CGRect {
+        let metrics = grid.metrics
+        let listInset = shownStyle == .list ? ListHeader.height : 0
+        return CGRect(x: visible.minX, y: max(frame.minY, visible.minY + gridOverlayTop + listInset),
+                      width: min(frame.width, visible.width), height: metrics.headerHeight)
+    }
+
+    private var cardsVisibleRect: CGRect {
+        let visible = scroll.contentView.documentVisibleRect
+        guard let frame = naturalFolderHeader else { return visible }
+        let top = min(visible.maxY, pinnedFolderHeader(frame, in: visible).maxY)
+        return CGRect(x: visible.minX, y: top, width: visible.width, height: visible.maxY - top)
+    }
+
+    private func captureGridPosition() -> GridPosition {
+        let anchor = viewAnchor()
+        return GridPosition(entryID: anchor?.id, offset: anchor?.offset ?? 0, scroll: scrollOffset)
+    }
+
+    private func restoreGridPosition(_ position: GridPosition) {
+        let frame = position.entryID.flatMap { indexByID[$0] }.flatMap { gridFrame(for: $0) }
+        scrollGrid(to: frame.map { $0.minY - position.offset } ?? position.scroll)
+    }
+
+    private var filesJumpOffset: CGFloat? {
+        guard let folder = naturalFolderHeader, let files = grid.headerFrame(ofSection: 1) else { return nil }
+        let listInset = shownStyle == .list ? ListHeader.height : 0
+        return files.minY - folder.height - gridOverlayTop - listInset
+    }
+
+    private var showsJumpBack: Bool {
+        guard let target = filesJumpOffset else { return false }
+        let top = scrollOffset
+        return top > 0 && top >= target - 1
+            || folderSection.jumpedToFiles && top >= clampedGridOffset(target) - 1
+    }
+
+    private func toggleFolderSection() {
+        guard hasFolderSectionControls else { return }
+        dropRestore()
+        if let position = folderSection.beforeCollapse {
+            folderSection.beforeCollapse = nil
+            tile()
+            restoreGridPosition(position)
+        } else {
+            if let field = renameField, let index = indexByID[field.entryID], index < containerCount { endRename() }
+            folderSection.beforeCollapse = captureGridPosition()
+            // Earlier cover requests still belong to the now-hidden rows.
+            if !lastWanted.isEmpty {
+                lastWanted.removeAll()
+                lastVisibleSent.removeAll()
+                source?.wantImages([], visible: 0, width: slotWidth)
+            }
+            scrollGrid(to: 0)
+        }
+        updateSubtitle()
+    }
+
+    private func jumpBetweenSections() {
+        guard gridEntryOffset == 0, let target = filesJumpOffset else { return }
+        dropRestore()
+        if showsJumpBack {
+            let position = folderSection.beforeJump
+            folderSection.jumpedToFiles = false
+            folderSection.beforeJump = nil
+            if let position { restoreGridPosition(position) } else { scrollGrid(to: 0) }
+        } else {
+            folderSection.beforeJump = captureGridPosition()
+            folderSection.jumpedToFiles = true
+            scrollGrid(to: target)
+        }
+    }
+
     private func placeHeaders() {
-        let titled = sections.indices.compactMap { s in grid.headerFrame(ofSection: s).map { (sections[s].title ?? "", $0) } }
+        var titled: [(title: String, frame: CGRect)] = sections.indices.compactMap { s in
+            grid.headerFrame(ofSection: s).map { (sections[s].title ?? "", $0) }
+        }
+        let folder = naturalFolderHeader
+        if let folder, gridEntryOffset > 0 { titled.insert(("Folders", folder), at: 0) }
         while headers.count < titled.count {
             let header = GridHeader()
             document.addSubview(header)
             headers.append(header)
         }
         // In the list the headings sit inside the container: their text in line with the rows' covers.
-        let m = GridMetrics()
-        let inset = shownCardStyle(width: gridWidth) == .list ? m.collectionEdge + m.listPadding : m.collectionEdge
+        let m = grid.metrics
+        let inset = shownStyle == .list ? m.collectionEdge + m.listPadding : m.collectionEdge
         for (i, header) in headers.enumerated() {
             header.isHidden = i >= titled.count
-            guard i < titled.count else { continue }
-            header.title = titled[i].0
+            guard i < titled.count else {
+                header.showFolderControls(nil)
+                continue
+            }
+            if header.title != titled[i].title { header.title = titled[i].title }
             header.inset = inset
-            header.frame = titled[i].1
+            header.usesFileViewAppearance = usesFileViewAppearance
+            if let folder, i == 0 {
+                header.showFolderControls(.init(count: containerCount, collapsed: gridEntryOffset > 0,
+                                                fileHeading: files.heading, returnsToFolders: showsJumpBack))
+                if header.onToggle == nil {
+                    header.onToggle = { [weak self] in self?.toggleFolderSection() }
+                    header.onJump = { [weak self] in self?.jumpBetweenSections() }
+                }
+                let frame = pinnedFolderHeader(folder, in: scroll.contentView.documentVisibleRect)
+                if header.frame != frame { header.frame = frame }
+                // New live cards enter above their older siblings. Keep the heading over those cards.
+                let front = document.subviews
+                let beforeListHeader = front.last === listHeader && front.dropLast().last === header
+                if front.last !== header && !beforeListHeader {
+                    document.addSubview(header, positioned: .above, relativeTo: nil)
+                }
+            } else {
+                header.showFolderControls(nil)
+                if header.frame != titled[i].frame { header.frame = titled[i].frame }
+            }
         }
     }
 
@@ -2123,8 +2627,9 @@ public final class HomeBrowserView: NSView {
         card.isSelected = selectedIDs.contains(entry.id)
         card.isLastOpened = entry.id == lastOpenedID
         if let photo = card as? PhotoCard {
-            photo.isUnseen = unseen.contains(entry.id)
-            photo.isPaired = paired.contains(entry.id)
+            let marks = tab.cards.photoMarks(entry.id)
+            photo.isUnseen = marks.unseen
+            photo.isPaired = marks.paired
         }
         let id = entry.id
         card.onClick = { [weak self] middle, flags, clickCount in
@@ -2141,14 +2646,17 @@ public final class HomeBrowserView: NSView {
         }
         card.menuItems = { [weak self] in
             guard let self, let index = self.indexByID[id] else { return [] }
-            let entry = self.entries[index]
-            var items = self.source?.menu(for: entry, in: self.location) ?? []
-            if self.onOpenFileTab != nil, entry.kind == .folder || entry.kind == .place {
-                items.append(HomeFileTab.openMenuItem)
-            }
-            return items
+            return self.cardMenuItems(for: self.entries[index])
         }
         card.onMenu = { [weak self] item in self?.menuChosen(item, id) }
+    }
+
+    private func cardMenuItems(for entry: BrowserEntry) -> [HomeMenuItem] {
+        var items = source?.menu(for: entry, in: location) ?? []
+        if onOpenFileTab != nil, entry.kind == .folder || entry.kind == .place {
+            items.append(HomeFileTab.openMenuItem)
+        }
+        return items
     }
 
     /// The style button and ⌥T: the other style, through the app.
@@ -2184,20 +2692,18 @@ public final class HomeBrowserView: NSView {
         case .place, .collection:
             subtitle = nil
         }
-        let summary = entry.summary ?? summaries[entry.id]
+        let summary = tab.cards.summary(for: entry)
         // With the files' facts on their pictures, a file's line is only its own (a video's length), never the sort's.
         let line = files.facts && entry.isFile ? entry.subtitle : entry.subtitle ?? subtitle
         return HomeCardItem(id: entry.id, title: entry.name, subtitle: line,
                             tooltip: entry.kind == .collection ? entry.name : entry.url.path,
                             symbol: source?.symbol(for: entry) ?? "doc", progress: entry.progress,
                             badge: entry.badge ?? (entry.kind == .archive ? "ZIP" : nil),
-                            isDimmed: entry.isDimmed || isUnavailable(entry)
-                                || (summary?.problem == .offline && entry.kind != .folder
-                                                                        && entry.kind != .archive),
+                            isDimmed: tab.cards.isDimmed(entry, summary: summary),
                             glassSymbol: entry.kind == .place,
                             summary: summary, count: entry.count,
                             format: entry.isFile && !entry.url.pathExtension.isEmpty ? entry.url.pathExtension.uppercased() : nil,
-                            date: entry.date, bytes: entry.size, facts: entry.facts ?? facts[entry.id],
+                            date: entry.date, bytes: entry.size, facts: tab.cards.listedFacts(for: entry),
                             waiting: waits(entry, summary: summary), lastViewedAt: entry.lastViewedAt)
     }
 
@@ -2217,6 +2723,7 @@ public final class HomeBrowserView: NSView {
         for id in ids {
             guard let i = indexByID[id] else { continue }
             givenUp.insert(id)
+            patchPilot(id)
             guard let card = live[i], card.item.id == id else { continue }
             let item = item(for: entries[i])
             if card.item != item { card.show(item) }
@@ -2228,6 +2735,7 @@ public final class HomeBrowserView: NSView {
     /// their facts and cover come or it gives up once more.
     public func resumeWaiting(for ids: [String]) {
         for id in ids where givenUp.remove(id) != nil {
+            patchPilot(id)
             guard let i = indexByID[id], let card = live[i], card.item.id == id else { continue }
             let item = item(for: entries[i])
             if card.item != item { card.show(item) }
@@ -2284,8 +2792,8 @@ public final class HomeBrowserView: NSView {
     /// ignored.
     public func setSummary(_ summary: CardSummary?, for id: String) {
         guard let i = indexByID[id] else { return }
-        summaries[id] = summary
-        entries[i].summary = summary
+        tab.cards.setSummary(summary, for: id, in: collection)
+        patchPilot(id)
         guard let card = live[i], card.item.id == id else { return }
         let item = item(for: entries[i])
         if card.item != item {
@@ -2297,18 +2805,20 @@ public final class HomeBrowserView: NSView {
     /// The source cannot make the picture of `id` (a file that is not an image, or broken): its card is faint and the
     /// arrow keys skip it; `false` when the picture came after all. Forgotten when the place changes.
     public func setUnavailable(_ on: Bool, for id: String) {
-        guard unavailable.contains(id) != on else { return }
-        if on { unavailable.insert(id) } else { unavailable.remove(id) }
+        guard tab.cards.setUnavailable(on, for: id) else { return }
+        patchPilot(id)
         guard let i = indexByID[id], let card = live[i], card.item.id == id else { return }
         card.show(item(for: entries[i]))
     }
 
-    /// A file whose picture the source cannot make, or that the decoders could not read.
     private func isUnavailable(_ entry: BrowserEntry) -> Bool {
-        unavailable.contains(entry.id) || unreadable?.contains(entry) == true
+        tab.cards.isUnavailable(entry)
     }
 
     private func unreadableChanged(_ urls: Set<URL>) {
+        for id in imageDemand.request.ids {
+            if let i = indexByID[id], urls.contains(entries[i].url.quicklyStandardized) { patchPilot(id) }
+        }
         for (i, card) in live where entries.indices.contains(i) && card.item.id == entries[i].id
             && urls.contains(entries[i].url.quicklyStandardized) {
             card.show(item(for: entries[i]))
@@ -2325,8 +2835,8 @@ public final class HomeBrowserView: NSView {
     /// when the place changes. Only the cards on screen whose marks changed are touched; a card laid out later takes
     /// its marks then.
     public func setPhotoMarks(unseen: Set<String>, paired: Set<String>) {
-        self.unseen = unseen
-        self.paired = paired
+        tab.cards.setPhotoMarks(unseen: unseen, paired: paired)
+        patchPilot()
         for card in live.values {
             guard let photo = card as? PhotoCard else { continue }
             let id = photo.item.id
@@ -2341,11 +2851,10 @@ public final class HomeBrowserView: NSView {
     public func setLastViewed(_ dates: [URL: Date]) {
         var selectedChanged = false
         for (url, date) in dates {
-            for i in indicesByURL[url] ?? [] where entries.indices.contains(i) {
-                guard entries[i].isFile, entries[i].lastViewedAt.map({ $0 < date }) ?? true else { continue }
-                entries[i].lastViewedAt = date
-                if let card = live[i] { card.show(item(for: entries[i])) }
-                if entries[i].id == selectedID { selectedChanged = true }
+            for id in collection.updateLastViewed(date, for: url) {
+                patchPilot(id)
+                if let i = indexByID[id], let card = live[i] { card.show(item(for: entries[i])) }
+                if id == selectedID { selectedChanged = true }
             }
         }
         if selectedChanged { reportSelection() }
@@ -2353,7 +2862,8 @@ public final class HomeBrowserView: NSView {
 
     public func setFacts(_ new: [String: FileFacts]) {
         guard !new.isEmpty else { return }
-        facts.merge(new) { _, latest in latest }
+        tab.cards.setFacts(new)
+        for id in imageDemand.request.ids where new[id] != nil { patchPilot(id) }
         if let selectedID, new[selectedID] != nil { reportSelection() }
         for (i, card) in live where new[card.item.id] != nil && entries.indices.contains(i) {
             let item = item(for: entries[i])
@@ -2361,11 +2871,25 @@ public final class HomeBrowserView: NSView {
         }
     }
 
+    /// The displayed selection only. Reading this value never requests a picture.
+    public var selectedCardPicture: CGImage? {
+        usesPilotPresentation ? pilotSelectionImage : selectedID.flatMap { card(for: $0)?.image }
+    }
+    public var onSelectedCardPicture: ((CGImage?) -> Void)?
+
     /// A card's picture; one not on screen now is ignored.
     public func setImage(_ image: CGImage?, for id: String) {
+        if usesPilotPresentation {
+            guard !pilotPaused, imageDemand.contains(id) else { return }
+            if id == selectedID { pilotSelectionImage = image }
+            onPilotImage?(id, image)
+            if id == selectedID { onSelectedCardPicture?(image) }
+            return
+        }
         guard let card = card(for: id) else { return }
         let waited = (card as? FolderCard)?.isWaiting == true
         card.image = image
+        if id == selectedID { onSelectedCardPicture?(image) }
         if waited, (card as? FolderCard)?.isWaiting == false { updateMotion() }
     }
 
@@ -2383,13 +2907,17 @@ public final class HomeBrowserView: NSView {
     var footerLines: [String] { footer.lines }
     /// The path bar's items, empty while it is hidden.
     var pathBarTitles: [String] { pathRow.isHidden ? [] : pathControl.pathItems.map(\.title) }
-    var scrollOffset: CGFloat { scroll.contentView.bounds.origin.y }
+    var scrollOffset: CGFloat { usesPilotPresentation ? pilotScroll : scroll.contentView.bounds.origin.y }
     var gridContentHeight: CGFloat { document.frame.height }
     var gridContentWidth: CGFloat { document.frame.width }
 
+    private func clampedGridOffset(_ y: CGFloat) -> CGFloat {
+        max(0, min(y, document.frame.height - scroll.contentSize.height))
+    }
+
     func scrollGrid(to y: CGFloat) {
-        let top = max(0, min(y, document.frame.height - scroll.contentSize.height))
-        scroll.contentView.scroll(to: CGPoint(x: 0, y: top))
+        let top = clampedGridOffset(y)
+        scroll.contentView.scroll(to: CGPoint(x: scroll.contentView.bounds.origin.x, y: top))
         scroll.reflectScrolledClipView(scroll.contentView)
         tile()
     }

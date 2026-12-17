@@ -29,6 +29,49 @@ import Testing
         return view
     }
 
+    @Test func pilotSidebarSlicesTheLogicalTreeAndUsesSharedActions() async throws {
+        var tree = self.tree
+        let child = url("/Volumes/T/a")
+        _ = tree.follow(.folder(child))
+        let view = sidebar(tree)
+        view.searchEnabled = true
+        view.pilotActive = true
+
+        #expect(view.pilotCount == 3)
+        #expect(view.pilotCurrent == 2)
+        #expect(view.pilotRows(start: 0, count: 4).compactMap { $0["kind"] as? String }
+                == ["section", "place", "folder"])
+        let row = try #require(view.pilotRows(start: 2, count: .max).first)
+        #expect(row["name"] as? String == "a")
+        #expect(row["depth"] as? Int == 1)
+        #expect(row["current"] as? Bool == true)
+        #expect(view.pilotRows(start: .max, count: 1).isEmpty)
+        #expect(view.hitTest(CGPoint(x: 12, y: 30)) == nil)
+
+        var opened: BrowserLocation?
+        var collapsed: URL?
+        var section: String?
+        var openedTab: String?
+        view.onOpen = { opened = $0 }
+        view.onCollapse = { collapsed = $0 }
+        view.onToggleSection = { section = $0 }
+        view.canOpenInNewTab = { $0.location == .folder(child) }
+        view.onMenu = { id, row in
+            if id == HomeFileTab.openMenuID { openedTab = row.id }
+        }
+
+        view.pilotAction("open", index: 2)
+        view.pilotAction("toggle", index: 1)
+        view.pilotAction("toggle", index: 0)
+        view.pilotAction("newTab", index: 2)
+        #expect(opened == .folder(child))
+        #expect(collapsed == url("/Volumes/T"))
+        #expect(section == "places")
+        #expect(openedTab == child.path)
+        let matches = await view.pilotSearchFolders("a")
+        #expect(matches.contains(child))
+    }
+
     @Test func scrollingALargeSidebarKeepsOnlyViewportRowsAttached() throws {
         let rows = (0..<2_500).map { i in
             HomeSidebarRow(id: "row-\(i)", title: "Folder \(i)", symbol: "folder", location: .source("row-\(i)"))
@@ -129,6 +172,27 @@ import Testing
         #expect(view.lineFrames[0].height == 32)   // Photos' 32 pt lines
         #expect(view.lineFrames[1].height == 32)
         #expect(view.countTexts[3] == "12")
+    }
+
+    @Test func missionFolderOpensOnFirstMouseDownOnly() throws {
+        let view = sidebar(tree)
+        view.searchEnabled = true
+        let window = NSWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = view
+        defer { window.orderOut(nil) }
+        view.layoutSubtreeIfNeeded()
+        let scroll = try #require(view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let row = try #require(scroll.documentView?.subviews.first { $0.accessibilityLabel() == "a" })
+        let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        var opened: [BrowserLocation] = []
+        view.onOpen = { opened.append($0) }
+        for count in 1...2 {
+            let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                        timestamp: 0, windowNumber: window.windowNumber,
+                                                        context: nil, eventNumber: count, clickCount: count, pressure: 1))
+            view.mouseDown(with: event)
+            #expect(opened == [.folder(url("/Volumes/T/a"))])
+        }
     }
 
     @Test func clickOpens() {

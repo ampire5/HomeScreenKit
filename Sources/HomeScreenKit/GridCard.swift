@@ -17,6 +17,19 @@ class GridCard: NSView {
     }
     /// What the files are called in the card's facts (`FileStyle.noun`), set by the browser.
     var fileNoun = "photo" { didSet { if fileNoun != oldValue { itemChanged() } } }
+    var usesFileViewAppearance = false {
+        didSet {
+            guard usesFileViewAppearance != oldValue else { return }
+            appearanceChanged()
+            selectionChanged()
+            itemChanged()
+            updateLastOpenedHighlight()
+            needsLayout = true
+        }
+    }
+    var showsFileViewData = true {
+        didSet { if showsFileViewData != oldValue { itemChanged(); needsLayout = true } }
+    }
     /// A persistent amber outer ring is independent of the blue selection ring.
     private(set) var lastOpenedHighlight: CALayer?
     var lastOpenedHighlightRect: CGRect { bounds }
@@ -29,11 +42,11 @@ class GridCard: NSView {
             needsLayout = true
         }
     }
+    private static let legacyLastOpenedColor = NSColor(srgbRed: 1, green: 0.69, blue: 0.25, alpha: 1).cgColor
+
     private func updateLastOpenedHighlight() {
         if isLastOpened, lastOpenedHighlight == nil {
             let halo = CALayer()
-            let color = NSColor(srgbRed: 1, green: 0.69, blue: 0.25, alpha: 1).cgColor
-            halo.borderColor = color
             halo.borderWidth = 1.5
             halo.zPosition = -1
             layer?.addSublayer(halo)
@@ -43,6 +56,7 @@ class GridCard: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         halo.isHidden = !isLastOpened
+        halo.borderColor = usesFileViewAppearance ? FileViewPalette.lastOpened.cgColor : Self.legacyLastOpenedColor
         let rect = lastOpenedHighlightRect
         halo.frame = rect.insetBy(dx: -lastOpenedHighlightOutset, dy: -lastOpenedHighlightOutset)
         halo.cornerRadius = min(lastOpenedHighlightRadius, min(rect.width, rect.height) / 2) + lastOpenedHighlightOutset

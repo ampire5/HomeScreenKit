@@ -25,6 +25,27 @@ import Testing
         view.toolbar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: view.toolbar.searchField))
     }
 
+    @Test func liveFolderHandoffFiltersFirstListingAndResetsOnMove() async {
+        let source = FakeHomeSource()
+        let view = HomeBrowserView(source: source)
+        view.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let filter = BrowserFilter(kind: .photos, text: "img1")
+        let files = BrowserFixtures.files(20)
+        let chosen = files[12].id
+        view.resumeFolder(history: BrowserHistory(start: .folder(x)), selection: chosen,
+                          anchor: nil, filter: filter, includesSubfolders: false)
+        #expect(view.filter == filter)
+        #expect(view.toolbar.filterText == filter.text)
+        source.yield(x, [BrowserFixtures.folder("img1")] + files)
+        await settle { view.entries.count == 11 }
+        #expect(view.entries.count == 11)
+        #expect(view.entries.allSatisfy { !$0.isContainer && $0.name.hasPrefix("img1") })
+        #expect(view.selectedID == chosen)
+        view.show(.folder(y), selecting: nil)
+        #expect(!view.filter.isActive)
+        #expect(view.toolbar.filterText.isEmpty)
+    }
+
     @Test func kindFilterKeepsSelection() async {
         let view = await shown(FakeHomeSource(), mixed)
         view.select(id: view.entries[5].id)

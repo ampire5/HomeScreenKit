@@ -3,7 +3,7 @@ import Foundation
 
 /// Up to four pictures in one, with thin gaps: a session card's picture, and a folder's in the file browser. The
 /// layout says how they sit: `grid` (one fills, two side by side, three a large one on the left and two stacked, four
-/// 2×2), `hero` (a large one on top, up to three under it), `stack` (three prints with a slight turn and a shadow) or
+/// 2×2), `hero` (a large one on top, or on the left in a wide cover), `stack` (three prints with a slight turn and a shadow) or
 /// `single` (the first fills). Each picture is cropped to its cell, unless its shape is too far from the cell's
 /// (`shapeLimit`: a panorama in a square cell): then it is fitted whole, the card's fill around it.
 public enum HomeMosaic {
@@ -134,6 +134,18 @@ public enum HomeMosaic {
         case .hero:
             let w = size.width, h = size.height
             guard count > 1 else { local = [CGRect(origin: .zero, size: size)]; break }
+            if w > 2 * h {
+                let left = w * 2 / 3
+                let right = left + g
+                let main = CGRect(x: 0, y: 0, width: left - g, height: h)
+                if count == 2 {
+                    local = [main, CGRect(x: right, y: 0, width: w - right, height: h)]
+                } else {
+                    local = [main, CGRect(x: right, y: 0, width: w - right, height: h / 2 - g),
+                             CGRect(x: right, y: h / 2 + g, width: w - right, height: h / 2 - g)]
+                }
+                break
+            }
             let top = CGRect(x: 0, y: 0, width: w, height: h * 2 / 3 - g)
             let small = min(count - 1, 3)
             let y = h * 2 / 3 + g, cellW = (w - gap * CGFloat(small - 1)) / CGFloat(small)

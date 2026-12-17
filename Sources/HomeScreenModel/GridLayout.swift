@@ -55,6 +55,12 @@ public struct GridMetrics: Equatable, Sendable {
     public var collectionEdge: CGFloat = 20
     /// A collection slot wants this much of the photo target.
     public var collectionScale: CGFloat = 1
+    /// File View treats the target size as a minimum, with separate row and column gaps.
+    public var fileViewCards = false
+    /// The wide cover and compact caption used by File View.
+    public var wideFolderPosters = false
+    public var showsFolderPosterFacts = true
+    public static let wideFolderCoverAspect: CGFloat = 2.35
     /// Above the first section: the view sets it to the toolbar's height.
     public var top: CGFloat = 0
     public var headerHeight: CGFloat = 36
@@ -96,6 +102,14 @@ public struct GridMetrics: Equatable, Sendable {
     /// height of its font's line in AppKit (12 / 13 / 14 pt semibold: 15 / 16 / 17), the facts lines the mockup's
     /// 13 and 14.
     public func posterBand(width: CGFloat) -> PosterBand {
+        if wideFolderPosters {
+            // An offline warning can replace the optional facts on the cover.
+            let lines = showsFolderPosterFacts ? (width > 255 ? 4 : 3) : 1
+            var band = PosterBand(lines: lines, top: 5, bottom: 2, nameLine: 16, nameSize: 13,
+                                  factsLine: 16, factsSize: 11)
+            band.gap = 1
+            return band
+        }
         if width < bandTwoLinesFrom {
             return PosterBand(lines: 1, top: 6, bottom: 8, nameLine: 15, nameSize: 12, factsLine: 0, factsSize: 11.5)
         }
@@ -178,6 +192,7 @@ public struct GridLayout: Equatable, Sendable {
         var slot: CGFloat
         var slotHeight: CGFloat
         var gap: CGFloat
+        var rowGap: CGFloat
         var edge: CGFloat
         var header: CGRect?
         /// The first row's top.
@@ -190,7 +205,7 @@ public struct GridLayout: Equatable, Sendable {
         /// The files' names (and facts) under their pictures: `.below`, or `.auto` on slots wide enough.
         var namesBelow = false
         var rows: Int { (count + columns - 1) / columns }
-        var pitch: CGFloat { slotHeight + gap }
+        var pitch: CGFloat { slotHeight + rowGap }
     }
 
     public let count: Int
@@ -210,13 +225,15 @@ public struct GridLayout: Equatable, Sendable {
             let isPhotos = section.kind == .photos
             var gap = isPhotos ? metrics.photoGap : metrics.collectionGap
             var edge = isPhotos ? metrics.photoEdge : metrics.collectionEdge
-            let wanted = isPhotos ? target : target * metrics.collectionScale
-            var columns = Self.columns(width: width, target: wanted, gap: gap, edge: edge)
+            let wanted = isPhotos ? target : metrics.fileViewCards
+                ? (width - 2 * edge <= 680 ? 152 : 195) : target * metrics.collectionScale
+            var columns = Self.columns(width: width, target: wanted, gap: gap, edge: edge,
+                                       minimumWidth: metrics.fileViewCards)
             var slot = max(1, (width - 2 * edge - gap * CGFloat(columns - 1)) / CGFloat(columns))
             var slotHeight: CGFloat, cover = slot, coverInset = CGPoint.zero, coverWidth: CGFloat?, namesBelow = false
             // Files keep their tiles in Posters; in Cards they are cards and in the list rows, like the folders.
             let used = width < metrics.minStyled ? CardStyle.posters : style
-            if isPhotos && used == .cards {
+            if isPhotos && used == .cards && !metrics.fileViewCards {
                 gap = metrics.cardGap
                 columns = max(1, Int(((width - 2 * edge + gap) / (metrics.cardWidth + gap)).rounded(.down)))
                 slot = max(1, (width - 2 * edge - gap * CGFloat(columns - 1)) / CGFloat(columns))
@@ -231,12 +248,14 @@ public struct GridLayout: Equatable, Sendable {
             } else {
                 switch used {
                 case .posters:
-                    cover = fileAspect == 1 ? slot : (slot / max(0.1, fileAspect)).rounded()
+                    let aspect = metrics.wideFolderPosters ? GridMetrics.wideFolderCoverAspect : fileAspect
+                    cover = aspect == 1 ? slot : (slot / max(0.1, aspect)).rounded()
                     coverWidth = slot
                     slotHeight = cover + Self.bandHeight(width: slot, metrics: metrics)
                 case .cards:
-                    gap = metrics.cardGap
-                    columns = max(1, Int(((width - 2 * edge + gap) / (metrics.cardWidth + gap)).rounded(.down)))
+                    gap = metrics.fileViewCards ? metrics.collectionGap : metrics.cardGap
+                    let cardWidth = metrics.fileViewCards ? 303 : metrics.cardWidth
+                    columns = Self.columns(width: width, target: cardWidth, gap: gap, edge: edge, minimumWidth: true)
                     slot = max(1, (width - 2 * edge - gap * CGFloat(columns - 1)) / CGFloat(columns))
                     slotHeight = metrics.cardHeight
                     cover = metrics.cardCover
@@ -256,8 +275,9 @@ public struct GridLayout: Equatable, Sendable {
                 header = CGRect(x: 0, y: y, width: width, height: metrics.headerHeight)
                 y += metrics.headerHeight
             }
+            let rowGap: CGFloat = metrics.fileViewCards && used != .list ? 16 : gap
             let p = Placed(first: first, count: section.count, columns: columns, slot: slot, slotHeight: slotHeight,
-                           gap: gap, edge: edge, header: header, rowsTop: y, cover: cover, coverInset: coverInset,
+                           gap: gap, rowGap: rowGap, edge: edge, header: header, rowsTop: y, cover: cover, coverInset: coverInset,
                            coverWidth: coverWidth, namesBelow: namesBelow)
             y += CGFloat(p.rows) * p.pitch
             first += section.count
@@ -274,9 +294,12 @@ public struct GridLayout: Equatable, Sendable {
         metrics.seam + metrics.posterBand(width: width).height
     }
 
-    /// The column count nearest to `target` at `width`, at least one.
-    public static func columns(width: CGFloat, target: CGFloat, gap: CGFloat, edge: CGFloat) -> Int {
-        max(1, Int(((width - 2 * edge + gap) / (max(1, target) + gap)).rounded()))
+    /// The column count nearest to `target`, or the count of full target widths that fit.
+    public static func columns(width: CGFloat, target: CGFloat, gap: CGFloat, edge: CGFloat,
+                               minimumWidth: Bool = false) -> Int {
+        let fit = (width - 2 * edge + gap) / (max(1, target) + gap)
+        // The inverse target calculation can land a few floating-point ULPs below a whole column.
+        return max(1, Int(minimumWidth ? (fit + 1e-9).rounded(.down) : fit.rounded()))
     }
 
     /// The slot width that `columns` columns have at `width` (at least 1 pt; callers clamp it to their range).

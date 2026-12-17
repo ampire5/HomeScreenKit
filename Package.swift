@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "SlotModel", targets: ["SlotModel"]),
         .library(name: "Slots", targets: ["Slots"]),
         .library(name: "SlotChrome", targets: ["SlotChrome"]),
+        .library(name: "HomeScreenWeb", targets: ["HomeScreenWeb"]),
         .library(name: "HomeScreenModel", targets: ["HomeScreenModel"]),
         .library(name: "HomeScreenKit", targets: ["HomeScreenKit"]),
         .library(name: "HomeChrome", targets: ["HomeChrome"]),
@@ -22,6 +23,10 @@ let package = Package(
         .testTarget(name: "SlotsTests", dependencies: ["Slots", "SlotModel"]),
         .testTarget(name: "SlotModelTests", dependencies: ["SlotModel"]),
         .target(name: "HomeScreenModel"),
+        .target(name: "HomeScreenWeb", dependencies: ["HomeScreenModel"], resources: [
+            .embedInCode("WebUI/grid.html"), .embedInCode("WebUI/grid.css"), .embedInCode("WebUI/grid.js")
+        ]),
+        .testTarget(name: "HomeScreenWebTests", dependencies: ["HomeScreenWeb", "HomeScreenModel"]),
         .target(name: "HomeChrome", exclude: ["LICENSE-lucide"]),
         .target(name: "FilmstripModel"),
         .target(name: "HomeScreenKit", dependencies: ["HomeScreenModel", "HomeChrome"]),

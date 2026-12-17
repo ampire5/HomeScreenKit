@@ -36,6 +36,57 @@ import Testing
         return (view, window)
     }
 
+    @Test func changingChromeHeightResizesBothExistingPanes() {
+        let data = source()
+        let view = HomeView(source: data, tabStripHeight: 111)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1200, height: 800),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let browser = view.browser, sidebar = view.sidebarView
+        let browserHeight = browser.frame.height, sidebarHeight = sidebar.frame.height
+        for offset: CGFloat in [37, -9, 0] {
+            view.setTabStripHeight(111 + offset)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.browser === browser && view.sidebarView === sidebar)
+            #expect(browser.frame.height == browserHeight - offset)
+            #expect(sidebar.frame.height == sidebarHeight - offset)
+        }
+    }
+
+    @Test func directMissionHeaderOffersOnlySupportedFolderCommands() {
+        let bar = MissionNavigationBar()
+        let folder = BrowserLocation.folder(url("/Photos"))
+        bar.update(history: BrowserHistory(start: .places), sidebarVisible: false, crumbs: [], filter: "")
+        #expect(bar.optionsMenu().items.map(\.title) == ["Settings…"])
+        bar.update(history: BrowserHistory(start: folder), sidebarVisible: true, crumbs: [], filter: "")
+        #expect(!bar.optionsMenu().items.contains { $0.tag == -1 })
+        bar.supportsRecursion = true
+        #expect(bar.optionsMenu().items.contains { $0.tag == -1 })
+        #expect(bar.optionsMenu().items.contains { $0.tag == 0 })
+        bar.recursive = true
+        #expect(!bar.optionsMenu().items.contains { !$0.isSeparatorItem && $0.tag >= 0 })
+        bar.allowsNameFilter = false
+        bar.showFilter()
+        #expect(bar.subviews.compactMap { $0 as? NSSearchField }.first?.isHidden == true)
+    }
+
+    @Test func webMissionHeaderRestoresNativeSortAndInspectorOnlyOnHandoff() async {
+        let data = source()
+        data.infos["recent"] = HomeSourceInfo(title: "Recent", sortKeys: [.name, .date])
+        let (view, window) = await make(data)
+        defer { window.orderOut(nil) }
+        let header = MissionNavigationBar(home: view)
+        view.browser.pilotSourceIDs = ["recent"]
+        view.browser.show(.source("recent"), selecting: nil)
+        func tags() -> [Int] { header.optionsMenu().items.map(\.tag) }
+        #expect(tags().contains(100) && tags().contains(-3))
+        view.browser.pilotActive = true
+        #expect(!tags().contains(100) && !tags().contains(-3))
+        view.browser.pilotActive = false
+        #expect(tags().contains(100) && tags().contains(-3))
+    }
+
     @Test func sidebarOpensSources() async {
         let source = source()
         let (view, _) = await make(source)

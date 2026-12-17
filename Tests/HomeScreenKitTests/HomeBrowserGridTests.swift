@@ -138,6 +138,157 @@ import Testing
         #expect(view.card(for: view.entries[3].id) is PhotoCard)
     }
 
+    @Test func folderHeadingStaysVisibleAndCollapseRestoresPositionAndSelection() async throws {
+        let source = FakeHomeSource()
+        let folders = (0..<100).map { BrowserFixtures.folder("Folder \($0)") }
+        let photos = BrowserFixtures.files(80)
+        let view = try await shown(source, folders + photos)
+        view.showsFolderSectionControls = true
+        view.scrollGrid(to: 1_190)
+        let header = try #require(view.shownHeaders.first)
+        let pinned = view.scroll.contentView.documentVisibleRect.minY + view.gridOverlayTop
+        #expect(abs(header.frame.minY - pinned) < 1)
+        let folderSet = Set(folders.map(\.id))
+        let first = try #require(view.visibleIDs.first)
+        #expect(folderSet.contains(first))
+        view.select(id: first, scrolls: false)
+        let offset = view.scrollOffset
+        let liveCount = view.liveCardCount
+        let shownFrame = try #require(view.card(for: first)).frame
+
+        header.toggle.performClick(nil)
+        #expect(header.folderControls?.collapsed == true)
+        #expect(view.entries.count == 180)
+        #expect(view.selection == first)
+        #expect(view.selectedEntry == nil)
+        #expect(view.selectedEntries.isEmpty)
+        #expect(view.liveIDs.allSatisfy { !folderSet.contains($0) })
+        #expect(view.visibleIDs.contains(photos[0].id))
+        view.sendMarginNow()
+        #expect(source.wanted.last?.allSatisfy { !folderSet.contains($0) } == true)
+
+        header.toggle.performClick(nil)
+        #expect(header.folderControls?.collapsed == false)
+        #expect(view.selection == first)
+        #expect(abs(view.scrollOffset - offset) < 1)
+        #expect(view.card(for: first)?.frame == shownFrame)
+        #expect(view.liveCardCount == liveCount)
+        #expect(view.liveCardCount < view.entries.count)
+        #expect(source.listed == [x])
+    }
+
+    @Test func sectionJumpKeepsFoldersOpenAndSelectionAndSurvivesFiltering() async throws {
+        let source = FakeHomeSource()
+        let folders = (0..<50).map { BrowserFixtures.folder("Folder \($0)") }
+        let photos = BrowserFixtures.files(8)
+        let view = try await shown(source, folders + photos)
+        view.showsFolderSectionControls = true
+        view.scrollGrid(to: 900)
+        view.select(id: photos[3].id, scrolls: false)
+        let offset = view.scrollOffset
+        let header = try #require(view.shownHeaders.first)
+
+        header.jump.performClick(nil)
+        #expect(view.scrollOffset > offset)
+        #expect(view.visibleIDs.contains(photos[0].id))
+        #expect(view.selection == photos[3].id)
+        #expect(header.folderControls?.returnsToFolders == true)
+        #expect(header.folderControls?.collapsed == false)
+        header.jump.performClick(nil)
+        #expect(abs(view.scrollOffset - offset) < 1)
+        #expect(header.folderControls?.returnsToFolders == false)
+
+        header.toggle.performClick(nil)
+        view.toolbar.onFilterText?(".jpg")
+        #expect(view.entries.count == photos.count)
+        #expect(view.headerTitles.isEmpty)
+        #expect(view.selection == photos[3].id)
+        view.toolbar.onFilterText?("")
+        #expect(view.entries.count == folders.count + photos.count)
+        #expect(header.folderControls?.collapsed == true)
+        #expect(view.selection == photos[3].id)
+        #expect(source.listed == [x])
+    }
+
+    @Test func hiddenFoldersCannotBeOpenedTrashedOrAddedToARange() async throws {
+        let source = FakeHomeSource()
+        let photos = BrowserFixtures.files(8)
+        let view = try await shown(source, Array(mixed.prefix(3)) + photos)
+        view.allowsMultipleSelection = true
+        view.showsFolderSectionControls = true
+        let header = try #require(view.shownHeaders.first)
+        let folder = view.entries[0]
+
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                            isARepeat: false, keyCode: code)!
+        }
+
+        view.select(id: folder.id)
+        header.toggle.performClick(nil)
+        #expect(view.selectedEntry == nil)
+        #expect(view.handleKey(key(36)))
+        #expect(view.handleKey(key(51, .command)))
+        await Task.yield()
+        #expect(view.location == .folder(x))
+        #expect(source.trashed.isEmpty)
+        #expect(source.opened.isEmpty)
+        header.toggle.performClick(nil)
+        #expect(view.selectedEntries == [folder])
+
+        header.toggle.performClick(nil)
+        #expect(view.handleKey(key(124, .shift)))
+        #expect(view.selectedEntries == [photos[0]])
+        #expect(view.handleKey(key(124, .shift)))
+        #expect(view.selectedEntries == Array(photos.prefix(2)))
+        #expect(view.handleKey(key(0, .command)))
+        #expect(view.selectedEntries == photos)
+        header.toggle.performClick(nil)
+        #expect(view.selectedEntries == photos)
+    }
+
+    @Test func fileViewUsesWideFoldersAndFourPhotoColumnsAt1100Points() async throws {
+        let source = FakeHomeSource()
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 1100, height: 720))
+        let view = HomeBrowserView(source: source)
+        // The sidebar and its divider use the same 295 points as the File View design.
+        view.frame = CGRect(x: 295, y: 0, width: 805, height: 720)
+        view.cardSize = 177
+        view.style = .aspect
+        view.showsFolderSectionControls = true
+        root.addSubview(view)
+        let window = NSWindow(contentRect: root.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.contentView = root
+        defer { window.contentView = nil }
+        view.show(.folder(x), selecting: nil)
+        view.layoutSubtreeIfNeeded()
+        let entries = mixed
+        source.yield(x, entries)
+        await settle { view.entries.count == entries.count }
+        try #require(view.entries.count == entries.count)
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.grid.columns(inSection: 0) == 3)
+        #expect(view.grid.columns(inSection: 1) == 4)
+        #expect(view.folderCoverAspect == GridMetrics.wideFolderCoverAspect)
+        let folder = view.grid.pictureFrame(of: 0)
+        let photo = view.grid.pictureFrame(of: 3)
+        #expect(abs(folder.width / folder.height - 2.35) < 0.02)
+        #expect(abs(photo.width / photo.height - 1.5) < 0.02)
+        let mosaic = HomeMosaic.cells(count: 4, layout: .hero, in: folder)
+        #expect(mosaic.count == 3)
+        #expect(mosaic.first?.height == folder.height)
+        #expect(mosaic.last?.minX ?? 0 > folder.midX)
+        view.style = .square
+        let square = view.grid.pictureFrame(of: 3)
+        #expect(square.width == square.height)
+        view.cardSize = 270
+        // At 749 pt, three 270 pt minimum-width tiles would overflow.
+        #expect(view.grid.columns(inSection: 1) == 2)
+        #expect(view.grid.columns(inSection: 0) == 3)
+    }
+
     @Test func singleKindHasNoHeader() async throws {
         let view = try await shown(FakeHomeSource(), BrowserFixtures.files(10))
         #expect(view.headerTitles.isEmpty)

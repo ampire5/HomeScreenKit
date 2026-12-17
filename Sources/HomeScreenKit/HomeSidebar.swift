@@ -32,12 +32,98 @@ final class HomeSidebar: NSView {
     }
     private static let top: CGFloat = 4
 
+    var pilotActive = false {
+        didSet {
+            guard oldValue != pilotActive else { return }
+            alphaValue = pilotActive ? 0 : 1
+            if pilotActive {
+                for task in slowTimers.values { task.cancel() }
+                slowTimers.removeAll()
+                slow.removeAll()
+                searchTask?.cancel()
+                searchTask = nil
+            } else {
+                if isSearching { refreshSearch() }
+                rebuild()
+            }
+        }
+    }
+
+    var pilotCount: Int { sidebarPresentation.count }
+    var pilotCurrent: Int { sidebarPresentation.currentLine ?? -1 }
+
+    func pilotAncestors(of line: Int) -> [[String: Any]] {
+        sidebarPresentation.ancestors(of: line).map { ["i": $0.index, "name": $0.name] }
+    }
+
+    func pilotRows(start: Int, count: Int) -> [[String: Any]] {
+        sidebarPresentation.rows(start: start, count: count).map { row in
+            var values: [String: Any] = [
+                "i": row.index, "current": row.isCurrent, "name": row.name, "depth": row.depth,
+                "expanded": row.isExpanded, "expandable": row.isExpandable, "subtitle": row.subtitle,
+                "kind": row.kind.rawValue,
+            ]
+            if row.kind != .section {
+                values["dimmed"] = row.isDimmed
+                values["loading"] = row.isLoading
+            }
+            return values
+        }
+    }
+
+    func pilotAction(_ action: String, index: Int) {
+        switch action {
+        case "reveal": locateFolder(nil); return
+        case "openFolder": openFolder(nil); return
+        case "fold": foldFolders(nil); return
+        case "hide": hideSidebar(nil); return
+        default: break
+        }
+        guard let line = sidebarPresentation.line(at: index) else { return }
+        switch line {
+        case .heading(let section, _, _):
+            guard action == "open" || action == "toggle" else { return }
+            followsCurrent = false
+            onToggleSection?(section)
+        case .row(let row, _, let expanded, _):
+            let root = sidebarPresentation.root(at: index)
+            switch action {
+            case "toggle": toggle(row, expanded: expanded)
+            case "open":
+                guard !row.isDimmed || root?.sectionID != HomeSidebarSection.favoritesID else { return }
+                open(row, under: root)
+            case "newTab":
+                guard canOpenInNewTab?(row) == true else { return }
+                openInNewTab(row)
+            default: break
+            }
+        }
+    }
+
+    func pilotSearchFolders(_ query: String, order: FolderSearchOrder = .rank, ascending: Bool = true) async -> [URL] {
+        let snapshot = sidebarPresentation
+        let search = Task.detached(priority: .userInitiated) {
+            snapshot.searchFolders(query, order: order, ascending: ascending)
+        }
+        let urls = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+        return Task.isCancelled ? [] : urls
+    }
+
     var onOpen: ((BrowserLocation) -> Void)?
+    var canOpenInNewTab: ((HomeSidebarRow) -> Bool)?
     var onChooseRoot: ((SidebarTree.Root?) -> Void)?
     var onMoveFavorite: ((URL, URL?) -> Void)?
     var onExpand: ((URL) -> Void)?
     var onCollapse: ((URL) -> Void)?
     var onToggleSection: ((String) -> Void)?
+    var onLocateFolder: (() -> Void)?
+    var onFoldFolders: (() -> Void)?
+    var onToggleVisibility: (() -> Void)?
+    var onOpenFolder: (() -> Void)? { didSet { openFolderButton.isHidden = !searchEnabled || onOpenFolder == nil } }
+
+    var currentLocation: BrowserLocation = .places {
+        didSet { if searchEnabled { updateSourceButton() } }
+    }
     /// Tab: the keys go back to the grid.
     var onEndKeys: (() -> Void)?
     /// A click on a row: the keys stay with (or go to) the browser.
@@ -52,26 +138,39 @@ final class HomeSidebar: NSView {
         didSet { if contentTopInset != oldValue { needsLayout = true } }
     }
 
-    var tree = SidebarTree(sections: []) {
-        didSet {
-            presentation = tree.presentation
-            let current = presentation.currentLine
-            let currentID = current.flatMap(rowID)
-            if currentID != followedID {
-                // The browser moved: the light follows it, into view after the layout.
-                followedID = currentID
-                selectedID = currentID
-                followsCurrent = true
-                if current != nil { revealsSelected = true }
-            }
-            // The row the arrows lit stays lit when rows come or go around it (a folder opened, a reply); the current
-            // one is kept in view only while the replies of its path come, not when the user opens a folder above it.
-            let line = selectedID.flatMap(line(of:)) ?? current
-            if line != nil, line != selected, selectedID == currentID, followsCurrent { revealsSelected = true }
-            selected = line
-            rebuild()
-        }
+    var tree: SidebarTree {
+        get { sidebarPresentation.tree }
+        set { install(SidebarPresentation(tree: newValue, searchEnabled: searchEnabled)) }
     }
+
+    private func updateTreePresentation() {
+        install(SidebarPresentation(tree: tree, searchEnabled: searchEnabled))
+    }
+
+    func install(_ next: SidebarPresentation) {
+        sidebarPresentation = next
+        if isSearching, !searchesGlobally { refreshSearch() }
+        if searchEnabled {
+            updateBranchStrip()
+            updateSourceButton()
+        }
+        let current = sidebarPresentation.currentLine
+        let currentID = current.flatMap(rowID)
+        if currentID != followedID {
+            // The browser moved: the light follows it, into view after the layout.
+            followedID = currentID
+            selectedID = currentID
+            followsCurrent = true
+            if current != nil { revealsSelected = true }
+        }
+        // The row the arrows lit stays lit when rows come or go around it (a folder opened, a reply); the current
+        // one is kept in view only while the replies of its path come, not when the user opens a folder above it.
+        let line = selectedID.flatMap(line(of:)) ?? current
+        if line != nil, line != selected, selectedID == currentID, followsCurrent { revealsSelected = true }
+        selected = line
+        rebuild()
+    }
+
     /// The lit row by its id: lines move as folders open and replies fill in.
     private struct RowIdentity: Equatable {
         let id: String
@@ -85,22 +184,76 @@ final class HomeSidebar: NSView {
     private var followsCurrent = false
 
     private func rowID(at line: Int) -> RowIdentity? {
-        guard lines.indices.contains(line), case .row(let row, _, _, _) = lines[line] else { return nil }
-        return RowIdentity(id: row.id, root: presentation.roots[line])
+        guard sidebarPresentation.lines.indices.contains(line),
+              case .row(let row, _, _, _) = sidebarPresentation.lines[line] else { return nil }
+        return RowIdentity(id: row.id, root: sidebarPresentation.roots[line])
     }
 
     private func line(of id: RowIdentity) -> Int? {
-        return lines.indices.first { index in
-            guard case .row(let row, _, _, _) = lines[index], row.id == id.id else { return false }
-            return presentation.roots[index] == id.root
+        return sidebarPresentation.lines.indices.first { index in
+            guard case .row(let row, _, _, _) = sidebarPresentation.lines[index], row.id == id.id else { return false }
+            return sidebarPresentation.roots[index] == id.root
         }
     }
     private var revealsSelected = false
 
     private let scroll = NSScrollView()
     private let document = FlippedView()
-    private var presentation: (lines: [SidebarTree.Line], roots: [SidebarTree.Root?], currentLine: Int?) = ([], [], nil)
+    private typealias Presentation = (lines: [SidebarTree.Line], roots: [SidebarTree.Root?], currentLine: Int?)
+    private(set) var sidebarPresentation = SidebarPresentation(tree: SidebarTree(sections: []))
+    private var branchParent: Int?
+    private var isPresentationSuspended = false
+    private var suspendedScroll: NSPoint?
+    private weak var suspendedFocus: NSView?
+    private var suspendedTextSelection: NSRange?
+    private var resumesSearch = false
+    private var searchPresentation: Presentation?
+    private var presentation: Presentation {
+        searchPresentation ?? (sidebarPresentation.lines, sidebarPresentation.roots, sidebarPresentation.currentLine)
+    }
     private var lines: [SidebarTree.Line] { presentation.lines }
+
+    var searchEnabled = false {
+        didSet {
+            guard searchEnabled != oldValue else { return }
+            if !searchEnabled { endSearch(restoreFocus: true) }
+            applyMissionSidebarAppearance()
+            updateTreePresentation()
+        }
+    }
+    var globalSearch: (@MainActor (String) async throws -> [URL])? {
+        didSet { updateSearchControls() }
+    }
+    private var searchesGlobally = false
+    private typealias SearchRow = (row: HomeSidebarRow, root: SidebarTree.Root?)
+    private let sourceButton = SidebarChromeButton()
+    private let locateButton = SidebarChromeButton()
+    private let searchBackButton = SidebarChromeButton()
+    private let branchMenuButton = SidebarChromeButton()
+    private let branchParentButton = SidebarChromeButton()
+    private let branchHint = NSTextField(labelWithString: "Folders and Drives")
+    private let branchRule = NSBox()
+    private let scopeControl = NSSegmentedControl()
+    private let scopeHint = NSTextField(labelWithString: "")
+    private let openFolderButton = SidebarChromeButton()
+    private let foldButton = SidebarChromeButton()
+    private let hideButton = SidebarChromeButton()
+    private let footerRule = NSBox()
+    private let searchBackground = NSView()
+    private let searchField = SidebarSearchField()
+    private var visibleRowHeight: CGFloat { searchEnabled ? (isSearching ? 36 : 34) : Self.rowHeight }
+    private let searchStatus = NSTextField(wrappingLabelWithString: "")
+    private var searchScroll: NSPoint?
+    private weak var searchPreviousResponder: NSResponder?
+    private var searchScope: [URL] = []
+    private var searchSelection: Int?
+    private var searchTask: Task<Void, Never>?
+    private var searchIsPending = false
+    var isSearching: Bool { searchScroll != nil }
+    var hasSearchFocus: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        return responder === searchField || responder === searchField.currentEditor()
+    }
     private var lineViews: [Int: SidebarLineView] = [:]
     private var laidOutRows: Range<Int> = 0..<0
     private static let favoriteDragType = NSPasteboard.PasteboardType("org.homescreenkit.favorite-folder")
@@ -123,6 +276,25 @@ final class HomeSidebar: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         addSubview(scroll)   // on the material the split view's sidebar item gives
+        searchField.placeholderString = "Find folders　/"
+        searchField.toolTip = "Search known folders in visible branches (/)"
+        searchField.setAccessibilityLabel("Find folders")
+        searchField.setAccessibilityHelp("Search known folders in visible branches")
+        searchField.delegate = self
+        searchField.isHidden = true
+        searchField.onClick = { [weak self] in self?.beginSearch() }
+        searchBackground.isHidden = true
+        searchBackground.setAccessibilityElement(false)
+        searchBackground.wantsLayer = true
+        searchBackground.layer?.cornerRadius = 7
+        searchBackground.layer?.backgroundColor = MissionSidebarPalette.field.cgColor
+        addSubview(searchBackground)
+        addSubview(searchField)
+        searchStatus.font = .systemFont(ofSize: 11)
+        searchStatus.textColor = .secondaryLabelColor
+        searchStatus.isHidden = true
+        addSubview(searchStatus)
+        setupMissionSidebar()
         registerForDraggedTypes([Self.favoriteDragType])
         dropIndicator.boxType = .custom
         dropIndicator.borderType = .noBorder
@@ -134,7 +306,236 @@ final class HomeSidebar: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { !pilotActive }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        pilotActive ? nil : super.hitTest(point)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        pilotActive ? [] : super.accessibilityChildren()
+    }
+
+    private func setupMissionSidebar() {
+        sourceButton.target = self
+        sourceButton.action = #selector(showSources)
+        sourceButton.chevron = true
+        sourceButton.capsule = true
+        sourceButton.setAccessibilityHelp("Choose a sidebar source")
+        locateButton.configure(icon: "scope", label: "Show Current Folder", showsTitle: false)
+        locateButton.target = self
+        locateButton.action = #selector(locateFolder)
+        searchBackButton.configure(icon: "chevron.left", label: "Back to Folders", showsTitle: false)
+        searchBackButton.target = self
+        searchBackButton.action = #selector(closeSearch)
+        branchMenuButton.configure(icon: "ellipsis", label: "Show Folder Path", showsTitle: false)
+        branchMenuButton.target = self
+        branchMenuButton.action = #selector(showBranchMenu)
+        branchParentButton.target = self
+        branchParentButton.action = #selector(scrollToBranchParent)
+        scopeControl.segmentCount = 2
+        scopeControl.setLabel("In Branch", forSegment: 0)
+        scopeControl.setLabel("Everything", forSegment: 1)
+        scopeControl.trackingMode = .selectOne
+        scopeControl.segmentDistribution = .fillEqually
+        scopeControl.target = self
+        scopeControl.action = #selector(changeScope)
+        scopeControl.setAccessibilityLabel("Folder Search Scope")
+        for label in [branchHint, scopeHint] {
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = MissionSidebarPalette.muted
+            label.lineBreakMode = .byTruncatingHead
+        }
+        openFolderButton.configure(icon: "folder.badge.plus", label: "Add Folder…")
+        openFolderButton.target = self
+        openFolderButton.action = #selector(openFolder)
+        foldButton.configure(icon: "chevron.up.chevron.down", label: "Collapse Folder Branches", showsTitle: false)
+        foldButton.target = self
+        foldButton.action = #selector(foldFolders)
+        hideButton.configure(icon: "sidebar.left", label: "Hide Sidebar", showsTitle: false)
+        hideButton.target = self
+        hideButton.action = #selector(hideSidebar)
+
+        for rule in [footerRule, branchRule] {
+            rule.boxType = .custom
+            rule.borderType = .noBorder
+            rule.fillColor = MissionSidebarPalette.rule
+        }
+        let controls: [NSView] = [sourceButton, locateButton, openFolderButton, foldButton, hideButton, footerRule,
+                                  searchBackButton, branchMenuButton, branchParentButton, branchHint, branchRule,
+                                  scopeControl, scopeHint]
+        for subview in controls {
+            subview.isHidden = true
+            addSubview(subview)
+        }
+    }
+
+    private func applyMissionSidebarAppearance() {
+        if searchEnabled { Chrome.Palette.overMedia.apply(to: self) } else { appearance = nil }
+        wantsLayer = searchEnabled
+        layer?.backgroundColor = searchEnabled ? MissionSidebarPalette.background.cgColor : nil
+        searchBackground.isHidden = !searchEnabled
+        searchField.isHidden = !searchEnabled
+        searchField.font = .systemFont(ofSize: 13)
+        searchField.textColor = MissionSidebarPalette.text
+        searchField.isBezeled = false
+        searchField.drawsBackground = false
+        searchStatus.textColor = MissionSidebarPalette.muted
+        dropIndicator.fillColor = searchEnabled ? MissionSidebarPalette.blue : .controlAccentColor
+        sourceButton.isHidden = !searchEnabled
+        locateButton.isHidden = !searchEnabled
+        openFolderButton.isHidden = !searchEnabled || onOpenFolder == nil
+        foldButton.isHidden = !searchEnabled
+        hideButton.isHidden = !searchEnabled
+        footerRule.isHidden = !searchEnabled
+        updateSearchControls()
+        updateBranchStrip()
+        needsLayout = true
+    }
+
+    private var showsBranchStrip: Bool {
+        guard searchEnabled, !isSearching else { return false }
+        if case .source = currentLocation { return false }
+        return true
+    }
+
+    private func updateBranchStrip() {
+        guard !pilotActive else { return }
+        let showsStrip = showsBranchStrip
+        let first = min(sidebarPresentation.lines.count, max(0,
+            Int(floor((scroll.documentVisibleRect.minY + 8 - Self.top) / visibleRowHeight))))
+        let parent = showsStrip ? sidebarPresentation.parentIndex(of: first) : nil
+        branchParent = parent
+        if branchRule.isHidden == showsStrip { branchRule.isHidden = !showsStrip }
+        let hidesHint = !showsStrip || parent != nil
+        if branchHint.isHidden != hidesHint { branchHint.isHidden = hidesHint }
+        if branchMenuButton.isHidden != (parent == nil) { branchMenuButton.isHidden = parent == nil }
+        if branchParentButton.isHidden != (parent == nil) { branchParentButton.isHidden = parent == nil }
+        if let parent, case .row(let row, _, _, _) = sidebarPresentation.lines[parent] {
+            branchParentButton.configure(icon: "chevron.left", label: row.title)
+            let hint = row.locationHint ?? row.title
+            if branchParentButton.toolTip != hint { branchParentButton.toolTip = hint }
+        }
+    }
+
+    @objc private func showBranchMenu(_ sender: Any?) {
+        guard let branchParent else { return }
+        var indices: [Int] = []
+        var ancestor: Int? = branchParent
+        while let index = ancestor {
+            indices.append(index)
+            ancestor = sidebarPresentation.parentIndex(of: index)
+        }
+        let menu = NSMenu(title: "Folder Path")
+        for index in indices.reversed() {
+            guard let identity = rowID(at: index),
+                  case .row(let row, let depth, _, _) = sidebarPresentation.lines[index] else { continue }
+            HomeMenuAction.add(row.title, to: menu) { [weak self] in
+                guard let self, let current = self.line(of: identity) else { return }
+                self.scrollToBranch(current)
+            }
+            menu.items.last?.indentationLevel = min(depth, 8)
+            menu.items.last?.image = Icons.symbol(row.symbol, pointSize: 12)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: branchMenuButton.frame.minX, y: branchRule.frame.maxY), in: self)
+    }
+
+    @objc private func scrollToBranchParent(_ sender: Any?) {
+        if let branchParent { scrollToBranch(branchParent) }
+    }
+
+    private func scrollToBranch(_ index: Int) {
+        guard sidebarPresentation.lines.indices.contains(index) else { return }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: frame(of: index).minY - Self.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func updateSearchControls() {
+        searchBackButton.isHidden = !isSearching
+        scopeControl.isHidden = !isSearching || globalSearch == nil
+        scopeControl.selectedSegment = searchesGlobally ? 1 : 0
+        scopeHint.isHidden = !isSearching
+        scopeHint.stringValue = if searchesGlobally { "Indexed folders" }
+            else if searchScope.count == 1 { searchScope[0].path }
+            else if searchScope.isEmpty { "Known folders" }
+            else { "Visible branches (\(searchScope.count))" }
+        updateBranchStrip()
+        needsLayout = true
+    }
+
+    @objc private func changeScope(_ sender: NSSegmentedControl) {
+        _ = focusSearch(global: sender.selectedSegment == 1)
+    }
+
+    @objc private func closeSearch(_ sender: Any?) {
+        endSearch(restoreFocus: true)
+    }
+
+    private func updateSourceButton() {
+        defer { updateBranchStrip(); needsLayout = true }
+        if case .source(let id) = currentLocation {
+            let source = sidebarPresentation.sourceRows.first { $0.location == .source(id) }
+            sourceButton.configure(icon: source?.symbol ?? "rectangle.stack", label: source?.title ?? "Library")
+        } else {
+            sourceButton.configure(icon: "folder", label: "Files")
+        }
+    }
+
+    @objc private func showSources(_ sender: Any?) {
+        presentSources(in: self, at: NSPoint(x: sourceButton.frame.minX, y: sourceButton.frame.maxY + 2))
+    }
+
+    func presentSources(in view: NSView, at point: NSPoint) {
+        let menu = NSMenu(title: "Sources")
+        HomeMenuAction.add("Files", to: menu) { [weak self] in
+            guard let self else { return }
+            self.endSearch(restoreFocus: true)
+            self.onClickKeys?()
+            self.onChooseRoot?(nil)
+            self.onOpen?(.places)
+        }
+        menu.items.first?.image = Icons.symbol("folder", pointSize: 12)
+        switch currentLocation {
+        case .folder, .places: menu.items.first?.state = .on
+        case .source: break
+        }
+        if !sidebarPresentation.sourceRows.isEmpty { menu.addItem(.separator()) }
+        for source in sidebarPresentation.sourceRows {
+            HomeMenuAction.add(source.title, to: menu) { [weak self] in
+                guard let self else { return }
+                self.onClickKeys?()
+                self.open(source, under: nil)
+            }
+            let fallback = source.symbol == "photo.badge.magnifyingglass" ? "globe" : "photo"
+            menu.items.last?.image = Icons.symbol(source.symbol, pointSize: 12)
+                ?? Icons.symbol(fallback, pointSize: 12)
+                ?? NSImage(systemSymbolName: fallback, accessibilityDescription: source.title)
+            if source.location == currentLocation { menu.items.last?.state = .on }
+        }
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func locateFolder(_ sender: Any?) {
+        endSearch(restoreFocus: true)
+        onLocateFolder?()
+    }
+
+    @objc private func openFolder(_ sender: Any?) {
+        endSearch(restoreFocus: true)
+        onOpenFolder?()
+    }
+
+    @objc private func foldFolders(_ sender: Any?) {
+        endSearch(restoreFocus: true)
+        onFoldFolders?()
+    }
+
+    @objc private func hideSidebar(_ sender: Any?) { onToggleVisibility?() }
+
+    func revealCurrentFolder() {
+        guard let current = sidebarPresentation.currentLine else { return }
+        light(current)
+    }
 
     /// An arrow over the sidebar, as over the browser: its lines take no hits, so nothing under the pointer would put
     /// back the arrow, and the divider's ↔ stayed over the list after the pointer crossed it.
@@ -161,31 +562,34 @@ final class HomeSidebar: NSView {
     // MARK: Lines
 
     private func rebuild() {
-        watchLoading(lines)
+        guard !pilotActive else { return }
+        watchLoading(sidebarPresentation.lines)
         updateVisibleRows()
         needsLayout = true
     }
 
     private func frame(of line: Int) -> CGRect {
-        CGRect(x: 0, y: Self.top + CGFloat(line) * Self.rowHeight,
-               width: document.bounds.width, height: Self.rowHeight)
+        CGRect(x: 0, y: Self.top + CGFloat(line) * visibleRowHeight,
+               width: document.bounds.width, height: visibleRowHeight)
     }
 
     private func row(at point: CGPoint) -> SidebarLineView? {
         guard point.y >= Self.top, document.bounds.contains(point) else { return nil }
-        let line = Int((point.y - Self.top) / Self.rowHeight)
+        let line = Int((point.y - Self.top) / visibleRowHeight)
         return lineViews[line]
     }
 
     @objc private func scrolled() {
         updateVisibleRows()
+        updateBranchStrip()
     }
 
     /// Keep one row outside each edge to cover partially visible rows during scrolling.
     private func updateVisibleRows() {
+        guard !pilotActive else { return }
         let visible = scroll.documentVisibleRect
-        let first = min(lines.count, max(0, Int(floor((visible.minY - Self.top) / Self.rowHeight)) - 1))
-        let end = max(first, min(lines.count, Int(ceil((visible.maxY - Self.top) / Self.rowHeight)) + 1))
+        let first = min(lines.count, max(0, Int(floor((visible.minY - Self.top) / visibleRowHeight)) - 1))
+        let end = max(first, min(lines.count, Int(ceil((visible.maxY - Self.top) / visibleRowHeight)) + 1))
         let range = first..<end
         var reusable: [SidebarLineView] = []
         if laidOutRows != range {
@@ -197,7 +601,7 @@ final class HomeSidebar: NSView {
             }
             laidOutRows = range
         }
-        let keys = window?.firstResponder === self
+        let keys = window?.firstResponder === self || hasSearchFocus
         for line in range {
             let view = lineViews[line] ?? reusable.popLast() ?? SidebarLineView()
             if view.superview == nil { document.addSubview(view, positioned: .below, relativeTo: dropIndicator) }
@@ -213,7 +617,11 @@ final class HomeSidebar: NSView {
             } else {
                 spinning = false
             }
-            view.show(item, current: line == presentation.currentLine, lit: line == selected, spinning: spinning)
+            view.showsFolderPath = isSearching
+            view.missionStyle = searchEnabled
+            view.pinned = searchEnabled && presentation.roots[line]?.sectionID == HomeSidebarSection.favoritesID
+            view.show(item, current: line == presentation.currentLine,
+                      lit: line == (isSearching ? searchSelection : selected), spinning: spinning)
             let frame = frame(of: line)
             if view.frame.size != frame.size { view.needsLayout = true }
             if view.frame != frame { view.frame = frame }
@@ -251,18 +659,53 @@ final class HomeSidebar: NSView {
 
     override func layout() {
         super.layout()
-        scroll.frame = CGRect(x: 0, y: contentTopInset, width: bounds.width, height: max(0, bounds.height - contentTopInset))
+        guard !pilotActive else { return }
+        let gutter = Self.inset
+        let searchWidth = max(0, bounds.width - 2 * gutter)
+        let headerHeight: CGFloat = if !searchEnabled { 0 }
+            else if isSearching { globalSearch == nil ? 105 : 132 }
+            else { showsBranchStrip ? 112 : 80 }
+        let rowsTop = contentTopInset + headerHeight
+        let footerHeight: CGFloat = searchEnabled ? 41 : 0
+        if searchEnabled {
+            let top = contentTopInset + 12
+            let backWidth: CGFloat = isSearching ? 29 : 0
+            searchBackButton.frame = CGRect(x: gutter, y: top, width: 25, height: 26)
+            sourceButton.frame = CGRect(x: gutter + backWidth, y: top, width: max(0, searchWidth - 31 - backWidth), height: 26)
+            locateButton.frame = CGRect(x: max(gutter, bounds.width - gutter - 27), y: top, width: 27, height: 26)
+            searchBackground.frame = CGRect(x: gutter, y: top + 35, width: searchWidth, height: 28)
+            // AppKit places the search cell contents at their native height.
+            let searchHeight = ceil(searchField.intrinsicContentSize.height)
+            searchField.frame = CGRect(x: gutter + 3, y: searchBackground.frame.midY - searchHeight / 2,
+                                       width: max(0, searchWidth - 6), height: searchHeight)
+            branchMenuButton.frame = CGRect(x: gutter, y: top + 70, width: 23, height: 22)
+            branchParentButton.frame = CGRect(x: gutter + 25, y: top + 70, width: max(0, searchWidth - 25), height: 22)
+            branchHint.frame = CGRect(x: gutter + 6, y: top + 74, width: max(0, searchWidth - 12), height: 16)
+            branchRule.frame = CGRect(x: gutter - 2, y: top + 94, width: searchWidth + 4, height: 1)
+            scopeControl.frame = CGRect(x: gutter, y: top + 70, width: searchWidth, height: 23)
+            scopeHint.frame = CGRect(x: gutter + 5, y: rowsTop - 20, width: max(0, searchWidth - 10), height: 17)
+            searchStatus.frame = CGRect(x: gutter + 5, y: rowsTop + 9, width: max(0, searchWidth - 10), height: 35)
+
+            let footerY = max(rowsTop, bounds.height - footerHeight)
+            footerRule.frame = CGRect(x: 0, y: footerY, width: bounds.width, height: 1)
+            openFolderButton.frame = CGRect(x: gutter - 2, y: footerY + 6, width: max(0, searchWidth - 61), height: 28)
+            foldButton.frame = CGRect(x: max(gutter, bounds.width - gutter - 58), y: footerY + 6, width: 28, height: 28)
+            hideButton.frame = CGRect(x: max(gutter, bounds.width - gutter - 28), y: footerY + 6, width: 28, height: 28)
+        }
+        scroll.frame = CGRect(x: 0, y: rowsTop, width: bounds.width,
+                              height: max(0, bounds.height - rowsTop - footerHeight))
         // The height first: a legacy scroller shows or hides for it and takes its width before the rows are laid out.
-        let height = max(2 * Self.top + CGFloat(lines.count) * Self.rowHeight, fillHeight)
+        let height = max(2 * Self.top + CGFloat(lines.count) * visibleRowHeight, fillHeight)
         if document.frame.height != height { document.frame.size.height = height }
         scroll.tile()
         let width = max(0, scroll.contentSize.width)
         if document.frame.width != width { document.frame.size.width = width }
-        if revealsSelected, let selected, lines.indices.contains(selected) {
+        if !isSearching, revealsSelected, let selected, lines.indices.contains(selected) {
             revealsSelected = false
-            document.scrollToVisible(frame(of: selected).insetBy(dx: 0, dy: -Self.rowHeight))
+            document.scrollToVisible(frame(of: selected).insetBy(dx: 0, dy: -visibleRowHeight))
         }
         updateVisibleRows()
+        updateBranchStrip()
     }
 
     /// The height that fills the view and no more: the scroll view's less the inset AppKit gives it under the title
@@ -279,10 +722,20 @@ final class HomeSidebar: NSView {
         favoritePress = nil
         let point = document.convert(event.locationInWindow, from: nil)
         guard let view = row(at: point) else { return }
+        let inNewTab = event.modifierFlags.contains(.command)
+        // A folder row opens once on the first click. Favorite drags still commit on mouseUp.
+        if searchEnabled && event.clickCount > 1 { return }
+        if isSearching {
+            if inNewTab { _ = openInNewTab(line: view.tag) }
+            else { click(line: view.tag) }
+            return
+        }
         // As in Finder, a click leaves the keys with the browser (letters pick a name there); Tab brings them here.
         onClickKeys?()
         if view.hitsDisclosure(at: view.convert(point, from: document)) {
             clickDisclosure(line: view.tag)
+        } else if inNewTab, openInNewTab(line: view.tag) {
+            return
         } else if let folder = favorite(at: view.tag) {
             favoritePress = (event, folder, view.tag)
         } else {
@@ -298,7 +751,7 @@ final class HomeSidebar: NSView {
     }
 
     private func favorite(at line: Int) -> URL? {
-        guard lines.indices.contains(line), case .row(let row, 0, _, _) = lines[line],
+        guard !isSearching, lines.indices.contains(line), case .row(let row, 0, _, _) = lines[line],
               presentation.roots[line]?.sectionID == HomeSidebarSection.favoritesID,
               case .folder(let folder) = row.location else { return nil }
         return folder
@@ -391,7 +844,15 @@ final class HomeSidebar: NSView {
     func menu(forLine line: Int) -> NSMenu? {
         guard lines.indices.contains(line), case .row(let row, _, _, _) = lines[line] else { return nil }
         let menu = NSMenu()
-        for item in menuItems?(row) ?? [] {
+        let items = menuItems?(row) ?? []
+        if let newTab = items.first(where: { $0.id == HomeFileTab.openMenuID }) {
+            HomeMenuAction.add(newTab.title, to: menu) { [weak self] in self?.openInNewTab(row) }
+        }
+        if !row.isDimmed, row.expandable, case .folder = row.location, onOpen != nil {
+            let root = presentation.roots[line]
+            HomeMenuAction.add("Open Here", to: menu) { [weak self] in self?.open(row, under: root) }
+        }
+        for item in items where item.id != HomeFileTab.openMenuID {
             HomeMenuAction.add(item.title, to: menu) { [weak self] in self?.onMenu?(item.id, row) }
         }
         let folders = favoriteFolders
@@ -407,6 +868,25 @@ final class HomeSidebar: NSView {
         return menu.items.isEmpty ? nil : menu
     }
 
+    @discardableResult
+    func openInNewTab(line: Int) -> Bool {
+        guard lines.indices.contains(line), case .row(let row, _, _, _) = lines[line],
+              canOpenInNewTab?(row) == true else { return false }
+        openInNewTab(row)
+        return true
+    }
+
+    private func openInNewTab(_ row: HomeSidebarRow) {
+        endSearch(restoreFocus: true)
+        onMenu?(HomeFileTab.openMenuID, row)
+    }
+
+    private func open(_ row: HomeSidebarRow, under root: SidebarTree.Root?) {
+        if endSearch(restoreFocus: true) { onClickKeys?() }
+        onChooseRoot?(root)
+        onOpen?(row.location)
+    }
+
     /// A click on a line: a heading folds its section, a row opens.
     func click(line: Int) {
         guard lines.indices.contains(line) else { return }
@@ -416,20 +896,216 @@ final class HomeSidebar: NSView {
             onToggleSection?(section)
         case .row(let row, _, _, _):
             let root = presentation.roots[line]
+            if isSearching {
+                open(row, under: root)
+                return
+            }
             selected = line
             selectedID = rowID(at: line)
             rebuild()
             guard !row.isDimmed || root?.sectionID != HomeSidebarSection.favoritesID else { return }
-            onChooseRoot?(root)
-            onOpen?(row.location)
+            open(row, under: root)
         }
     }
 
     func clickDisclosure(line: Int) {
-        guard lines.indices.contains(line), case .row(let row, _, let expanded, _) = lines[line], row.expandable,
-              case .folder(let url) = row.location else { return }
+        guard !isSearching, lines.indices.contains(line),
+              case .row(let row, _, let expanded, _) = lines[line] else { return }
+        toggle(row, expanded: expanded)
+    }
+
+    private func toggle(_ row: HomeSidebarRow, expanded: Bool) {
+        guard row.expandable, case .folder(let url) = row.location else { return }
         followsCurrent = false
         if expanded { onCollapse?(url) } else { onExpand?(url) }
+    }
+
+    // MARK: Visibility
+
+    func suspendPresentation() {
+        guard !isPresentationSuspended else { return }
+        isPresentationSuspended = true
+        suspendedScroll = scroll.contentView.bounds.origin
+        suspendedFocus = hasSearchFocus ? searchField : window?.firstResponder as? NSView
+        if suspendedFocus !== self, suspendedFocus?.isDescendant(of: self) != true { suspendedFocus = nil }
+        if suspendedFocus === searchField {
+            suspendedTextSelection = (searchField.currentEditor() as? NSTextView)?.selectedRange()
+        }
+        resumesSearch = searchIsPending
+        searchTask?.cancel()
+        searchTask = nil
+    }
+
+    func resumePresentation() {
+        guard isPresentationSuspended else { return }
+        isPresentationSuspended = false
+        if let origin = suspendedScroll {
+            layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        suspendedScroll = nil
+        if let suspendedFocus {
+            window?.makeFirstResponder(suspendedFocus)
+            if let range = suspendedTextSelection, let editor = searchField.currentEditor() as? NSTextView {
+                editor.setSelectedRange(range)
+            }
+        }
+        suspendedFocus = nil
+        suspendedTextSelection = nil
+        if resumesSearch && isSearching { refreshSearch() }
+        resumesSearch = false
+    }
+
+    // MARK: Search
+
+    @discardableResult
+    func focusSearch(global: Bool = false) -> Bool {
+        guard searchEnabled, !pilotActive, !isPresentationSuspended, let window else { return false }
+        let useGlobal = global && globalSearch != nil
+        if isSearching {
+            if useGlobal != searchesGlobally {
+                configureSearch(global: useGlobal)
+                refreshSearch()
+            }
+        } else {
+            beginSearch(global: useGlobal)
+        }
+        if hasSearchFocus { return true }
+        guard window.makeFirstResponder(searchField) else {
+            endSearch(restoreFocus: false)
+            return false
+        }
+        return true
+    }
+
+    private func beginSearch(global: Bool = false) {
+        guard searchEnabled, !isSearching else { return }
+        let visible = scroll.documentVisibleRect
+        searchScope = laidOutRows.compactMap { index in
+            guard lines.indices.contains(index), frame(of: index).intersects(visible),
+                  case .row(let row, _, _, _) = lines[index], row.expandable, !row.isDimmed,
+                  case .folder(let url) = row.location else { return nil }
+            return url
+        }
+        let responder = window?.firstResponder
+        if let editor = responder as? NSTextView, editor.isFieldEditor {
+            searchPreviousResponder = editor.delegate as? NSResponder
+        } else {
+            searchPreviousResponder = responder
+        }
+        if searchPreviousResponder === searchField { searchPreviousResponder = nil }
+        searchScroll = scroll.contentView.bounds.origin
+        configureSearch(global: global)
+        refreshSearch()
+    }
+
+    private func configureSearch(global: Bool) {
+        searchesGlobally = global
+        searchField.placeholderString = global ? "Search Everything" : "Find folders　/"
+        searchField.setAccessibilityLabel(global ? "Search Everything" : "Find folders")
+        let hint = global ? "Search indexed folders" : "Search known folders in visible branches"
+        searchField.setAccessibilityHelp(hint)
+        searchField.toolTip = globalSearch == nil ? hint + " (/)" : hint + " (/ or Shift-/)"
+        updateSearchControls()
+    }
+
+    @discardableResult
+    func endSearch(restoreFocus: Bool) -> Bool {
+        guard let origin = searchScroll else { return false }
+        searchTask?.cancel()
+        searchTask = nil
+        searchIsPending = false
+        searchScroll = nil
+        configureSearch(global: false)
+        searchSelection = nil
+        searchPresentation = nil
+        searchStatus.isHidden = true
+        revealsSelected = false
+        rebuild()
+        layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        if restoreFocus {
+            let restored = searchPreviousResponder.map { window?.makeFirstResponder($0) == true } ?? false
+            if !restored { onEndKeys?() }
+        }
+        searchField.stringValue = ""
+        searchPreviousResponder = nil
+        return true
+    }
+
+    private func refreshSearch() {
+        guard !pilotActive else { return }
+        guard !isPresentationSuspended else {
+            resumesSearch = true
+            return
+        }
+        searchTask?.cancel()
+        searchIsPending = false
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            showSearchResults([], status: "Type a folder name or path")
+            return
+        }
+        showSearchResults([], status: "Searching…")
+        searchIsPending = true
+        if searchesGlobally, let globalSearch {
+            searchTask = Task { @MainActor [weak self] in
+                do {
+                    // A burst of typing submits only its last query to the host.
+                    try await Task.sleep(for: .milliseconds(120))
+                    let urls = try await globalSearch(query)
+                    guard !Task.isCancelled else { return }
+                    let rows = Self.globalRows(urls)
+                    self?.showSearchResults(rows, status: rows.isEmpty ? "No matching folders" : nil)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.showSearchResults([], status: "Everything is unavailable")
+                }
+            }
+        } else {
+            let snapshot = sidebarPresentation
+            let scope = searchScope
+            searchTask = Task { @MainActor [weak self] in
+                guard !Task.isCancelled else { return }
+                let lookup = Task.detached(priority: .userInitiated) {
+                    snapshot.folderMatches(query, under: scope)
+                }
+                let results = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
+                guard !Task.isCancelled else { return }
+                self?.showSearchResults(results.map { ($0.row, $0.root) },
+                                        status: results.isEmpty ? "No matching folders" : nil)
+            }
+        }
+    }
+
+    private static func globalRows(_ urls: [URL]) -> [SearchRow] {
+        var seen = Set<String>()
+        var rows: [SearchRow] = []
+        for url in urls.prefix(200) where url.isFileURL {
+            let path = url.path
+            guard !path.isEmpty, seen.insert(path).inserted else { continue }
+            let row = HomeSidebarRow(id: path, title: path == "/" ? path : url.lastPathComponent, symbol: "folder",
+                                     location: .folder(url), expandable: true,
+                                     locationHint: (path as NSString).deletingLastPathComponent)
+            rows.append((row, nil))
+            if rows.count == 100 { break }
+        }
+        return rows
+    }
+
+    private func showSearchResults(_ rows: [SearchRow], status: String?) {
+        searchIsPending = false
+        searchSelection = rows.isEmpty ? nil : 0
+        searchPresentation = (rows.map { .row($0.row, depth: 0, expanded: false, loading: false) },
+                              rows.map(\.root), nil)
+        searchStatus.stringValue = status ?? ""
+        searchStatus.isHidden = status == nil
+        rebuild()
+        layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     // MARK: Keys
@@ -438,8 +1114,35 @@ final class HomeSidebar: NSView {
         if !handleKey(event) { super.keyDown(with: event) }
     }
 
+    static func searchShortcut(_ event: NSEvent) -> Bool? {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags.isEmpty, event.keyCode == 44 || event.charactersIgnoringModifiers == "/" { return false }
+        if flags == .shift, event.keyCode == 44 || event.charactersIgnoringModifiers == "?" { return true }
+        return nil
+    }
+
     func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if let global = Self.searchShortcut(event), focusSearch(global: global) { return true }
+        if isSearching {
+            if flags == .control, event.keyCode == 36, let selection = searchSelection { return showMenu(at: selection) }
+            if flags.isEmpty {
+                switch event.keyCode {
+                case 53: return endSearch(restoreFocus: true)
+                case 48: onEndKeys?(); return true
+                case 125: moveSearchSelection(by: 1); return true
+                case 126: moveSearchSelection(by: -1); return true
+                case 36, 76:
+                    if let selection = searchSelection { click(line: selection) }
+                    return true
+                default: return false
+                }
+            }
+            if flags == .command, event.keyCode == 36, let selection = searchSelection {
+                return openInNewTab(line: selection)
+            }
+            return false
+        }
         if flags == .control, event.keyCode == 36, let line = selected ?? presentation.currentLine {
             return showMenu(at: line)
         }
@@ -455,8 +1158,9 @@ final class HomeSidebar: NSView {
             if let first = lines.firstIndex(where: { if case .row = $0 { true } else { false } }) { light(first) }
             return true
         }
-        switch tree.move(key, from: from) {
-        case .select(let i): light(i)
+        switch sidebarPresentation.move(key, from: from) {
+        case .select(let i):
+            light(i)
         case .expand(let url):
             followsCurrent = false
             onExpand?(url)
@@ -467,6 +1171,14 @@ final class HomeSidebar: NSView {
         case .none: break
         }
         return true
+    }
+
+    private func moveSearchSelection(by delta: Int) {
+        guard let selection = searchSelection else { return }
+        let line = min(lines.count - 1, max(0, selection + delta))
+        searchSelection = line
+        document.scrollToVisible(frame(of: line))
+        updateVisibleRows()
     }
 
     fileprivate func showMenu(at line: Int) -> Bool {
@@ -506,6 +1218,156 @@ final class HomeSidebar: NSView {
     var titleBreakModes: [NSLineBreakMode] { visibleRows.map(\.title.lineBreakMode) }
     var highlightedLine: Int? { selected }
     func isSpinning(line: Int) -> Bool { lineViews[line]?.spinner.isHidden == false }
+}
+
+extension HomeSidebar: NSSearchFieldDelegate {
+    func controlTextDidBeginEditing(_ note: Notification) { beginSearch() }
+
+    func controlTextDidChange(_ note: Notification) {
+        if isSearching { refreshSearch() }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            return endSearch(restoreFocus: true)
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            moveSearchSelection(by: selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            if let selection = searchSelection {
+                if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+                    _ = openInNewTab(line: selection)
+                } else {
+                    click(line: selection)
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Colors on the sidebar's fixed dark backdrop.
+@MainActor private enum MissionSidebarPalette {
+    static let background = rgb(0x1b1c21)
+    static let capsule = rgb(0x242a35)
+    static let field = rgb(0x25262b)
+    static let hover = NSColor(white: 1, alpha: 0.06)
+    static let chromeText = rgb(0xc2c5ce)
+    static let active = rgb(0x36567b)
+    static let activeHover = rgb(0x3e6086)
+    static let activeText = rgb(0xf5f9ff)
+    static let text = rgb(0xf2f2f7)
+    static let muted = rgb(0xa7aab3)
+    static let blue = rgb(0x88c2ff)
+    static let blueLight = rgb(0xb8daff)
+    static let orange = rgb(0xffb779)
+    static let mint = rgb(0x89dec4)
+    static let purple = rgb(0xc4a3ff)
+    static let rule = NSColor(white: 1, alpha: 0.075)
+
+    private static func rgb(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+}
+
+/// A native button with room for an icon, a truncated label, and the source picker chevron.
+private final class SidebarChromeButton: NSButton {
+    private let icon = NSImageView()
+    private let caption = NSTextField(labelWithString: "")
+    private let accessory = NSImageView()
+    private var showsTitle = true
+    private var isHovered = false
+    private var configured: (icon: String, label: String)?
+    var chevron = false { didSet { accessory.isHidden = !chevron; needsLayout = true } }
+    var capsule = false { didSet { paint() } }
+
+    init() {
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        caption.font = .systemFont(ofSize: 12, weight: .medium)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+        caption.lineBreakMode = .byTruncatingTail
+        icon.imageScaling = .scaleProportionallyDown
+        accessory.image = Icons.symbol("chevron.down", pointSize: 10, weight: .semibold)
+        accessory.contentTintColor = MissionSidebarPalette.blueLight
+        accessory.isHidden = true
+        for ornament in [icon, caption, accessory] {
+            ornament.setAccessibilityElement(false)
+            addSubview(ornament)
+        }
+        paint()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(icon name: String, label: String, showsTitle: Bool = true) {
+        if configured?.icon == name, configured?.label == label, self.showsTitle == showsTitle { return }
+        configured = (name, label)
+        self.showsTitle = showsTitle
+        icon.image = Icons.symbol(name, pointSize: 13)
+        caption.stringValue = label
+        caption.isHidden = !showsTitle
+        toolTip = label
+        setAccessibilityLabel(label)
+        paint()
+        needsLayout = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        paint()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        paint()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        paint()
+    }
+
+    private func paint() {
+        let color: NSColor = if isHighlighted { MissionSidebarPalette.active }
+            else if isHovered { MissionSidebarPalette.hover }
+            else if capsule { MissionSidebarPalette.capsule }
+            else { .clear }
+        layer?.backgroundColor = color.cgColor
+        icon.contentTintColor = capsule ? MissionSidebarPalette.blueLight : MissionSidebarPalette.chromeText
+        caption.textColor = capsule ? MissionSidebarPalette.blueLight : MissionSidebarPalette.chromeText
+        caption.font = .systemFont(ofSize: capsule ? 13 : 12, weight: capsule ? .semibold : .regular)
+    }
+
+    override func layout() {
+        super.layout()
+        let x = showsTitle ? 9 : (bounds.width - 16) / 2
+        icon.frame = CGRect(x: x, y: (bounds.height - 16) / 2, width: 16, height: 16)
+        caption.frame = CGRect(x: 33, y: (bounds.height - 16) / 2, width: max(0, bounds.width - (chevron ? 58 : 40)),
+                               height: 16)
+        accessory.frame = CGRect(x: max(0, bounds.width - 24), y: (bounds.height - 13) / 2, width: 13, height: 13)
+    }
+}
+
+private final class SidebarSearchField: NSSearchField {
+    var onClick: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+        super.mouseDown(with: event)
+    }
 }
 
 extension HomeSidebar: NSDraggingSource {
@@ -550,6 +1412,13 @@ private final class SidebarLineView: NSView {
     weak var sidebar: HomeSidebar?
     private var depth = 0
     private var locationHint: String?
+    var missionStyle = false { didSet { if missionStyle != oldValue { shown = nil } } }
+    var pinned = false { didSet { if pinned != oldValue { shown = nil } } }
+    var showsFolderPath = false {
+        didSet {
+            if showsFolderPath != oldValue { shown = nil }
+        }
+    }
     var compactIndent = true {
         didSet { if compactIndent != oldValue { needsLayout = true } }
     }
@@ -605,7 +1474,10 @@ private final class SidebarLineView: NSView {
 
     override func isAccessibilityElement() -> Bool { shown != nil }
     override func accessibilityRole() -> NSAccessibility.Role? { isHeading ? .disclosureTriangle : .button }
-    override func accessibilityLabel() -> String? { title.stringValue }
+    override func accessibilityLabel() -> String? {
+        if case .heading(_, let text, _) = shown?.line { return text }
+        return title.stringValue
+    }
     override func accessibilityChildren() -> [Any]? { [] }
     override func accessibilityHelp() -> String? { locationHint }
     override func isAccessibilitySelected() -> Bool { shown?.current == true }
@@ -660,8 +1532,10 @@ private final class SidebarLineView: NSView {
         switch line {
         case .heading(_, let text, let folded):
             isHeading = true
+            title.maximumNumberOfLines = 1
+            title.lineBreakMode = .byTruncatingTail
             depth = 0
-            title.stringValue = text
+            title.stringValue = missionStyle ? text.uppercased() : text
             locationHint = nil
             toolTip = nil
             count.stringValue = ""
@@ -670,16 +1544,23 @@ private final class SidebarLineView: NSView {
             showSpinner(false)
         case .row(let row, let d, let expanded, _):
             isHeading = false
+            let wraps = missionStyle && !showsFolderPath
+            title.maximumNumberOfLines = wraps ? 2 : 1
+            title.lineBreakMode = .byTruncatingTail
+            title.cell?.wraps = wraps
             depth = d
             title.stringValue = row.title
             locationHint = row.locationHint
             count.font = row.locationHint == nil
                 ? .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
                 : .systemFont(ofSize: 11)
-            count.lineBreakMode = .byTruncatingTail
-            count.stringValue = row.locationHint ?? row.count.map(BrowserSummary.number) ?? ""
-            symbol.image = Self.symbol(row.symbol)
-            triangle.image = row.expandable ? Self.triangle(expanded ? "chevron.down" : "chevron.right") : nil
+            count.lineBreakMode = showsFolderPath ? .byTruncatingHead : .byTruncatingTail
+            count.alignment = showsFolderPath ? .left : .right
+            count.stringValue = missionStyle && row.isDimmed ? "Offline"
+                : row.locationHint ?? row.count.map(BrowserSummary.number) ?? ""
+            symbol.image = Self.symbol(missionStyle && pinned && d == 0 ? "star" : row.symbol,
+                                       size: missionStyle ? 13 : 16)
+            triangle.image = row.expandable && !showsFolderPath ? Self.triangle(expanded ? "chevron.down" : "chevron.right") : nil
             showSpinner(spinning)
         }
         paint()
@@ -687,7 +1568,7 @@ private final class SidebarLineView: NSView {
     }
 
     /// A row's symbol (Lucide keeps one image per name and size for every line).
-    private static func symbol(_ name: String) -> NSImage? { Icons.symbol(name, pointSize: 16) }
+    private static func symbol(_ name: String, size: CGFloat) -> NSImage? { Icons.symbol(name, pointSize: size) }
 
     /// The disclosure triangle's chevron.
     private static func triangle(_ name: String) -> NSImage? { Icons.symbol(name, pointSize: 10, weight: .semibold) }
@@ -700,9 +1581,12 @@ private final class SidebarLineView: NSView {
 
     private func paint() {
         let current = shown?.current == true
+        let pinnedRoot = missionStyle && pinned && depth == 0
         let keys = shown?.lit == true && hasKeys
         let accent = Chrome.Palette.window.accent
-        let fill: NSColor = if current { accent.withAlphaComponent(hovering ? 0.18 : 0.13) }
+        let fill: NSColor = if missionStyle, current, !pinnedRoot { hovering ? MissionSidebarPalette.activeHover : MissionSidebarPalette.active }
+                            else if missionStyle { hovering ? MissionSidebarPalette.hover : .clear }
+                            else if current { accent.withAlphaComponent(hovering ? 0.18 : 0.13) }
                             else if keys || hovering { NSColor.labelColor.withAlphaComponent(0.06) }
                             else { .clear }
         CATransaction.begin()
@@ -710,19 +1594,28 @@ private final class SidebarLineView: NSView {
         light.isHidden = !current && !keys && !hovering
         light.layer?.backgroundColor = Chrome.resolve(fill, in: self)
         light.layer?.borderWidth = keys ? 1.5 : 0
-        light.layer?.borderColor = keys ? Chrome.resolve(.keyboardFocusIndicatorColor, in: self) : nil
+        let focus = missionStyle ? (showsFolderPath ? MissionSidebarPalette.mint : MissionSidebarPalette.blueLight)
+            : NSColor.keyboardFocusIndicatorColor
+        light.layer?.borderColor = keys ? Chrome.resolve(focus, in: self) : nil
         CATransaction.commit()
 
         if isHeading {
-            title.font = .systemFont(ofSize: 11, weight: .semibold)
-            title.textColor = hovering ? .labelColor : .secondaryLabelColor
-            triangle.contentTintColor = hovering ? .secondaryLabelColor : .tertiaryLabelColor
+            title.font = .systemFont(ofSize: missionStyle ? 10 : 11, weight: .semibold)
+            title.textColor = missionStyle ? MissionSidebarPalette.muted : hovering ? .labelColor : .secondaryLabelColor
+            triangle.contentTintColor = missionStyle ? MissionSidebarPalette.muted : hovering ? .secondaryLabelColor : .tertiaryLabelColor
             return
         }
         guard case .row(let row, _, _, _) = shown?.line else { return }
         let dimmed = row.isDimmed
-        let font = NSFont.systemFont(ofSize: 13, weight: current ? .semibold : .regular)
-        let titleColor: NSColor = dimmed ? .secondaryLabelColor : .labelColor
+        let weight: NSFont.Weight = if current && !pinnedRoot { missionStyle ? .medium : .semibold }
+            else { .regular }
+        let font = NSFont.systemFont(ofSize: 13, weight: weight)
+        let titleColor: NSColor = if missionStyle {
+            dimmed ? MissionSidebarPalette.muted : pinnedRoot && current ? MissionSidebarPalette.blue
+                : current ? MissionSidebarPalette.activeText : MissionSidebarPalette.text
+        } else {
+            dimmed ? .secondaryLabelColor : .labelColor
+        }
         title.font = font
         title.textColor = titleColor
         if row.title.contains("/") || row.title.contains("⁄") {
@@ -738,8 +1631,27 @@ private final class SidebarLineView: NSView {
             }
             title.attributedStringValue = text
         }
-        triangle.contentTintColor = current || hovering ? .secondaryLabelColor : .tertiaryLabelColor
-        symbol.contentTintColor = dimmed ? .tertiaryLabelColor : current ? accent : .secondaryLabelColor
+        if missionStyle {
+            triangle.contentTintColor = current ? MissionSidebarPalette.blueLight : MissionSidebarPalette.muted
+            symbol.contentTintColor = missionTint(for: row, current: current)
+            count.textColor = row.isDimmed ? MissionSidebarPalette.orange : current ? MissionSidebarPalette.blueLight
+                : MissionSidebarPalette.muted
+        } else {
+            triangle.contentTintColor = current || hovering ? .secondaryLabelColor : .tertiaryLabelColor
+            symbol.contentTintColor = dimmed ? .tertiaryLabelColor : current ? accent : .secondaryLabelColor
+            count.textColor = .secondaryLabelColor
+        }
+    }
+
+    private func missionTint(for row: HomeSidebarRow, current: Bool) -> NSColor {
+        if pinned, depth == 0 { return MissionSidebarPalette.orange }
+        if current { return MissionSidebarPalette.blueLight }
+        switch row.symbol {
+        case "star", "clock", "pin": return MissionSidebarPalette.orange
+        case "externaldrive": return row.isDimmed ? MissionSidebarPalette.purple : MissionSidebarPalette.mint
+        case "network", "server.rack", "photo.on.rectangle", "photo.badge.magnifyingglass": return MissionSidebarPalette.purple
+        default: return MissionSidebarPalette.blue
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -750,7 +1662,7 @@ private final class SidebarLineView: NSView {
 
     private var isExpandableFolder: Bool {
         guard case .row(let row, _, _, _) = shown?.line, case .folder = row.location else { return false }
-        return row.expandable
+        return row.expandable && !showsFolderPath
     }
 
     func hitsDisclosure(at point: CGPoint) -> Bool {
@@ -770,6 +1682,7 @@ private final class SidebarLineView: NSView {
     private var displayedDepth: Int {
         let room = max(0, trailing - Self.lead - Self.titleOffset - Self.minimumTitleWidth
                           - Self.spinnerWidth - Self.accessoryGap)
+        if missionStyle && compactIndent { return min(depth, 8, Int(room / 7)) }
         let compactStart = 3 * HomeSidebar.indent
         if compactIndent, room >= compactStart {
             return min(depth, 3 + Int((room - compactStart) / HomeSidebar.deepIndent))
@@ -780,7 +1693,9 @@ private final class SidebarLineView: NSView {
     override func layout() {
         super.layout()
         let h = bounds.height, w = bounds.width
-        light.frame = CGRect(x: HomeSidebar.inset - 2, y: 3, width: max(0, w - 2 * (HomeSidebar.inset - 2)), height: max(0, h - 6))
+        let inset = HomeSidebar.inset - 2
+        let lift: CGFloat = missionStyle ? 1 : 3
+        light.frame = CGRect(x: inset, y: lift, width: max(0, w - 2 * inset), height: max(0, h - 2 * lift))
         if isHeading {
             guides.path = nil
             // Photos sets a heading low in its line, nearer the rows it heads.
@@ -788,13 +1703,30 @@ private final class SidebarLineView: NSView {
             triangle.frame = CGRect(x: w - 30, y: h - 12 - 5, width: 12, height: 12)
             return
         }
+        if showsFolderPath {
+            guides.path = nil
+            symbol.frame = CGRect(x: 15, y: (h - 17) / 2, width: 17, height: 17)
+            let textX: CGFloat = 38
+            let width = max(0, trailing - textX)
+            title.frame = CGRect(x: textX, y: 1, width: width, height: 16)
+            count.frame = CGRect(x: textX, y: 18, width: width, height: 14)
+            toolTip = locationHint.map { "\(title.stringValue) — \($0)" }
+            return
+        }
         let level = displayedDepth
-        let x = Self.lead + HomeSidebar.offset(depth: level, compact: compactIndent)
+        let x = Self.lead + indentation(at: level)
         layoutGuides(upTo: level)
-        triangle.frame = CGRect(x: x, y: (h - 12) / 2, width: 12, height: 12)
-        symbol.frame = CGRect(x: x + 16, y: (h - 20) / 2, width: 20, height: 20)
-        let textX = x + Self.titleOffset
-        let available = max(0, trailing - textX)
+        let pinnedRoot = missionStyle && depth == 0 && pinned
+        let rightDisclosure = pinnedRoot && isExpandableFolder
+        let flushIcon = missionStyle && pinnedRoot
+        let disclosureX = rightDisclosure ? trailing - 12 : x
+        triangle.frame = CGRect(x: disclosureX, y: (h - 12) / 2, width: 12, height: 12)
+        let iconSize: CGFloat = missionStyle ? 16 : 20
+        let iconX = x + (flushIcon ? 4 : 16)
+        symbol.frame = CGRect(x: iconX, y: (h - iconSize) / 2, width: iconSize, height: iconSize)
+        let textX = missionStyle ? iconX + 19 : x + Self.titleOffset
+        let accessoryEdge = rightDisclosure ? disclosureX - 4 : trailing
+        let available = max(0, accessoryEdge - textX)
         let countRoom = max(0, min(available * 0.36, available - Self.minimumTitleWidth - Self.accessoryGap))
         let countWidth: CGFloat
         if count.stringValue.isEmpty || countRoom < Self.spinnerWidth {
@@ -803,15 +1735,22 @@ private final class SidebarLineView: NSView {
             let ideal = ceil(count.intrinsicContentSize.width) + 2 * Self.fieldInset
             countWidth = locationHint == nil && ideal > countRoom ? 0 : min(ideal, countRoom)
         }
-        count.frame = CGRect(x: trailing - countWidth, y: (h - 15) / 2, width: countWidth, height: 15)
-        spinner.frame = CGRect(x: trailing - Self.spinnerWidth, y: (h - Self.spinnerWidth) / 2,
+        count.frame = CGRect(x: accessoryEdge - countWidth, y: (h - 15) / 2, width: countWidth, height: 15)
+        spinner.frame = CGRect(x: accessoryEdge - Self.spinnerWidth, y: (h - Self.spinnerWidth) / 2,
                                width: Self.spinnerWidth, height: Self.spinnerWidth)
-        let accessory = max(countWidth, Self.spinnerWidth)
-        title.frame = CGRect(x: textX, y: (h - 17) / 2,
-                             width: max(0, available - accessory - Self.accessoryGap), height: 17)
+        let accessory = missionStyle ? (spinner.isHidden ? countWidth : Self.spinnerWidth)
+            : max(countWidth, Self.spinnerWidth)
+        let titleWidth = max(0, available - accessory - Self.accessoryGap)
+        let titleHeight = missionStyle ? min(32, max(17, ceil(title.cell?.cellSize(forBounds:
+            CGRect(x: 0, y: 0, width: titleWidth, height: 32)).height ?? 17))) : 17
+        title.frame = CGRect(x: textX, y: (h - titleHeight) / 2, width: titleWidth, height: titleHeight)
         let tip = locationHint.map { "\(title.stringValue) — \($0)" }
             ?? (title.intrinsicContentSize.width > title.frame.width ? title.stringValue : nil)
         if toolTip != tip { toolTip = tip }
+    }
+
+    private func indentation(at depth: Int) -> CGFloat {
+        missionStyle && compactIndent ? CGFloat(depth * 7) : HomeSidebar.offset(depth: depth, compact: compactIndent)
     }
 
     /// A line under each level's triangle, from the first level down to the row's own.
@@ -819,7 +1758,7 @@ private final class SidebarLineView: NSView {
         let path = CGMutablePath()
         if compactIndent, !isHeading {
             for level in 0..<depth {
-                let x = (Self.lead + HomeSidebar.offset(depth: level, compact: true) + 6).rounded() + 0.5
+                let x = (Self.lead + indentation(at: level) + 6).rounded() + 0.5
                 path.move(to: CGPoint(x: x, y: 0))
                 path.addLine(to: CGPoint(x: x, y: bounds.height))
             }
@@ -828,7 +1767,8 @@ private final class SidebarLineView: NSView {
         CATransaction.setDisableActions(true)
         guides.frame = bounds
         guides.path = path
-        guides.strokeColor = Chrome.resolve(Chrome.Palette.window.separator, in: self)
+        let guide = missionStyle ? MissionSidebarPalette.rule : Chrome.Palette.window.separator
+        guides.strokeColor = Chrome.resolve(guide, in: self)
         CATransaction.commit()
     }
 

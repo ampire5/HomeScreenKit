@@ -1,0 +1,86 @@
+<aside id="sidebar" aria-label="File sidebar" hidden>
+    <div id="sideTop">
+        <div id="sideHeading">
+            <button type="button" id="sideSources" aria-haspopup="menu">Files</button>
+            <button type="button" id="sideLocate" aria-label="Reveal current folder" title="Reveal current folder"></button>
+        </div>
+        <label id="sideField"><input id="sideSearch" type="search" maxlength="256" aria-label="Find folders" placeholder="Find folders　/"></label>
+        <div id="sideScope" role="group" aria-label="Search scope" hidden>
+            <button type="button" id="scopeHere" aria-pressed="true">Here</button>
+            <button type="button" id="scopeAll" aria-pressed="false"></button>
+        </div>
+        <div id="folderOrder" role="group" aria-label="Sort folders" hidden>
+            <button type="button" data-order="rank" aria-pressed="true">Best</button>
+            <button type="button" data-order="name" aria-pressed="false">Name</button>
+            <button type="button" data-order="path" aria-pressed="false">Path</button>
+            <button type="button" data-order="date" aria-pressed="false" title="Date Modified" hidden>Date</button>
+            <output aria-label="Folder results"></output>
+        </div>
+    </div>
+    <div id="sideBranch" hidden>
+        <div id="sideBranchLine">
+            <button type="button" id="sidePath" aria-label="Show ancestor folders" aria-controls="sideAncestors" aria-expanded="false">…</button>
+            <button type="button" id="sideParent"></button>
+        </div>
+        <div id="sideAncestors" hidden></div>
+    </div>
+    <small id="sideStatus" role="status" hidden></small>
+    <div id="sidePane" role="tree" tabindex="0" aria-label="Folders"><div id="sideList"></div></div>
+    <div id="sideBottom">
+        <button type="button" id="sidePick">Add Folder…</button>
+        <button type="button" id="sideFold" aria-label="Collapse folder branches" title="Collapse folder branches"></button>
+        <button type="button" id="sideHide" aria-label="Hide sidebar" title="Hide sidebar"></button>
+    </div>
+    <div id="sideGrip" role="separator" aria-orientation="vertical" aria-label="Sidebar width" tabindex="0"></div>
+</aside>
+<button id="sideTongue" type="button" aria-label="Show sidebar" hidden></button>
+<main id="fileView" hidden>
+<header>
+    <div class="heading">
+        <h1 id="title"></h1><button id="favorite" aria-label="Favorite folder" title="Favorite folder">☆</button><span id="counts"></span>
+        <div class="seg" id="sort" role="group" aria-label="Sort">
+            <button data-sort="name">Name</button><button data-sort="date">Date</button><button data-sort="size">Size</button>
+        </div>
+        <label class="size"><input id="size" type="range" min="60" max="480" value="177" aria-label="Thumbnail size"></label>
+        <button id="inspector" class="toolbarButton" type="button" title="Inspector" aria-label="Inspector">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/></svg>
+            <span class="toolbarCaption">Inspector</span>
+        </button>
+    </div>
+    <div class="tools">
+        <div class="seg" role="group" aria-label="Thumbnail aspect">
+            <button type="button" id="fit" class="toolbarButton" aria-pressed="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="1"/></svg>
+                <span class="toolbarCaption">Fit</span>
+            </button>
+            <button type="button" id="square" class="toolbarButton" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1"/></svg>
+                <span class="toolbarCaption">Square</span>
+            </button>
+        </div>
+        <button type="button" id="linkSize" class="toolbarButton" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 2-3 3a4 4 0 0 0 5 6l3-3m-2-10 3-3a4 4 0 0 1 6 5l-3 3"/></svg>
+            <span class="toolbarCaption">Link sizes</span>
+        </button>
+        <label id="folderSizeControl" hidden>Folders <input id="folderSize" type="range" min="110" max="310" value="195" aria-label="Folder size"></label>
+        <label><input id="metadata" type="checkbox" switch checked> Metadata</label>
+        <label><input id="captions" type="checkbox" switch checked> Captions</label>
+        <input id="debug" type="checkbox" hidden>
+        <small id="phase" role="status"></small>
+    </div>
+</header>
+<div id="foldersBar" hidden>
+    <button type="button" id="fold" aria-expanded="true" aria-controls="folderCards"><span id="chevron" aria-hidden="true"></span> Folders <small id="folderCount"></small></button>
+    <button type="button" id="jump"></button>
+</div>
+<pre id="stats" hidden></pre>
+<div id="viewport" tabindex="0" role="listbox" aria-label="Files" aria-multiselectable="true">
+    <div id="grid">
+        <div id="folderCards"></div>
+        <div id="photoStart" class="section" aria-hidden="true" hidden><span id="photoLabel"></span> <small id="photoCount"></small></div>
+        <div id="photoCards"></div>
+        <div id="empty" role="status" hidden></div>
+    </div>
+</div>
+<footer id="statusBar"><span id="selectionStatus"></span><button id="cacheStatus" type="button" title="JPEG thumbnails in this window. Show diagnostics" aria-pressed="false"></button><span id="volume" title="Last available disk statistics"></span></footer>
+</main>

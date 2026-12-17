@@ -1,5 +1,12 @@
 import Foundation
 
+/// Order for matching folders in the loaded sidebar tree.
+public enum FolderSearchOrder: String, Sendable {
+    case rank
+    case name
+    case path
+}
+
 /// One row of the sidebar: a source (Recent), a place (a volume, a pinned folder) or a folder of the tree under it.
 public struct HomeSidebarRow: Equatable, Sendable {
     public var id: String
@@ -201,6 +208,73 @@ public struct SidebarTree: Sendable {
         return rows.filter(\.expandable) + rows.filter { !$0.expandable }
     }
 
+    /// Search only the folder rows already in the tree. Collapsing a branch retains its listed children.
+    package func findFolders(_ query: String, under scope: [URL], limit: Int,
+                             order: FolderSearchOrder = .rank, ascending: Bool = true)
+        -> [(row: HomeSidebarRow, root: Root)] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map { Self.searchText(String($0)) }
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        let paths = scope.map(Self.path)
+        var pending: [(row: HomeSidebarRow, root: Root, path: String)] = []
+        for section in sections.reversed() {
+            for row in section.rows.reversed() {
+                guard let path = Self.path(row.location) else { continue }
+                pending.append((row, Root(sectionID: section.id, path: path), path))
+            }
+        }
+        var seen = Set<String>()
+        typealias Match = (row: HomeSidebarRow, root: Root, path: String, parent: String, name: String, rank: Int)
+        var matches: [Match] = []
+        func ascendingOrder(_ a: Match, _ b: Match) -> Bool {
+            if order == .rank, a.rank != b.rank { return a.rank < b.rank }
+            if order == .path {
+                let parentComparison = a.parent.localizedStandardCompare(b.parent)
+                if parentComparison != .orderedSame { return parentComparison == .orderedAscending }
+            }
+            let nameComparison = a.name.localizedStandardCompare(b.name)
+            return nameComparison == .orderedSame ? a.path < b.path : nameComparison == .orderedAscending
+        }
+        func comesBefore(_ a: Match, _ b: Match) -> Bool {
+            ascending ? ascendingOrder(a, b) : ascendingOrder(b, a)
+        }
+        while let (row, root, path) = pending.popLast() {
+            guard !Task.isCancelled else { return [] }
+            guard row.expandable, !row.isDimmed,
+                  paths.isEmpty || paths.contains(where: { Self.isUnder(path, $0) || Self.isUnder($0, path) }),
+                  seen.insert(path).inserted else { continue }
+            for child in (children[path] ?? []).reversed() {
+                // SidebarTree sets the child's id to its standardized path when inserting it.
+                pending.append((child, root, child.id))
+            }
+            guard paths.isEmpty || paths.contains(where: { Self.isUnder(path, $0) }) else { continue }
+            let name = Self.searchText(row.title)
+            let pathText = Self.searchText(path)
+            guard terms.allSatisfy({ name.contains($0) || pathText.contains($0) }) else { continue }
+            let rank = terms.allSatisfy { name.contains($0) } ? 0 : 1
+            var result = row
+            let parent = (path as NSString).deletingLastPathComponent
+            let sortName = order == .path ? (path as NSString).lastPathComponent : row.title
+            result.locationHint = parent
+            let match: Match = (result, root, path, parent, sortName, rank)
+            // Keep the best matches in order without collecting every hit on a large tree.
+            if let last = matches.last, matches.count == limit {
+                guard comesBefore(match, last) else { continue }
+                matches.removeLast()
+            }
+            var lower = 0, upper = matches.count
+            while lower < upper {
+                let middle = (lower + upper) / 2
+                if comesBefore(matches[middle], match) { lower = middle + 1 } else { upper = middle }
+            }
+            matches.insert(match, at: lower)
+        }
+        return matches.map { ($0.row, $0.root) }
+    }
+
+    private static func searchText(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
     // MARK: Changes
 
     /// New sections (a volume came or went, a pin): what was opened under roots still there stays.
@@ -267,8 +341,15 @@ public struct SidebarTree: Sendable {
                            location: .folder(e.url), expandable: e.kind == .folder, isDimmed: e.isDimmed, count: e.count)
         }
         // The path to the current folder stays, even through a folder the listing does not show.
-        if let chained = children[path]?.filter({ row in !rows.contains { $0.id == row.id } && isOnCurrentPath(row) }) {
-            rows += chained
+        // Only one immediate child can lead to the current directory. A refresh
+        // of the current folder has no such child. Avoid comparing two full lists.
+        if case .folder(let url)? = current, let old = children[path] {
+            let target = Self.path(url)
+            if target != path, Self.isUnder(target, path),
+               let child = old.first(where: { Self.isUnder(target, $0.id) }),
+               !rows.contains(where: { $0.id == child.id }) {
+                rows.append(child)
+            }
         }
         children[path] = rows
     }
@@ -351,12 +432,6 @@ public struct SidebarTree: Sendable {
         }
         let at = names.prefix(start).reduce(root) { $0 == "/" ? "/" + $1 : $0 + "/" + $1 }
         reroot = (branch, at)
-    }
-
-    /// The row is the current folder or one of its ancestors.
-    private func isOnCurrentPath(_ row: HomeSidebarRow) -> Bool {
-        guard case .folder(let url)? = current, let path = Self.path(row.location) else { return false }
-        return Self.isUnder(Self.path(url), path)
     }
 
     // MARK: Keys

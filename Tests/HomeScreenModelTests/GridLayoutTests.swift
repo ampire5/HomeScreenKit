@@ -21,6 +21,29 @@ import Testing
         #expect(GridLayout(sections: [photos(5)], width: 100, target: 220, names: .off).columns(inSection: 0) == 1)
     }
 
+    @Test func fileViewTilesUseMinimumWidthsAndSeparateRowSpacing() {
+        var metrics = GridMetrics()
+        metrics.fileViewCards = true
+        metrics.wideFolderPosters = true
+        metrics.photoGap = 12
+        metrics.collectionGap = 12
+        metrics.seam = 0
+
+        let layout = GridLayout(sections: [folders(7), photos(20)], width: 900, target: 177,
+                                names: .off, fileAspect: 1.5, metrics: metrics)
+        #expect(layout.columns(inSection: 0) == 4)
+        #expect(layout.columns(inSection: 1) == 4)
+        #expect(layout.frame(of: 4).minY - layout.frame(of: 0).maxY == 16)
+        #expect(layout.frame(of: 11).minY - layout.frame(of: 7).maxY == 16)
+        #expect(layout.frame(of: 8).minX - layout.frame(of: 7).maxX == 12)
+
+        let cards = GridLayout(sections: [folders(7), photos(20)], width: 900, target: 177,
+                               names: .off, style: .cards, fileAspect: 1.5, metrics: metrics)
+        #expect(cards.columns(inSection: 0) == 2)
+        #expect(cards.columns(inSection: 1) == layout.columns(inSection: 1))
+        #expect(cards.pictureFrame(of: 7).size == layout.pictureFrame(of: 7).size)
+    }
+
     @Test func targetRoundTrips() {
         for c in 1...20 {
             let target = GridLayout.target(columns: c, width: 1200, gap: m.photoGap, edge: m.photoEdge)

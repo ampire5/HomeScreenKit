@@ -33,6 +33,8 @@ final class PhotoCard: GridCard {
     private let shade = GridCard.shade()
     private(set) var dotLayer: CALayer?
     private(set) var chipLayer: CALayer?
+    private(set) var lastOpenedChip: ChipView?
+    private(set) var unavailableIcon: GlyphView?
     private(set) var strip: NSView?
     private var stripFormat: NSTextField?
     private var stripSize: NSTextField?
@@ -55,6 +57,7 @@ final class PhotoCard: GridCard {
     /// The chip: a 12 pt glyph, padding 2 × 3, radius 5.
     private static let chipSize = CGSize(width: 18, height: 16)
     /// The exposure as a camera's screen writes it (style guide F5): monospaced, values apart by two spaces.
+    private static let fileViewNameFont = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let stripFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let stripPadding = CGSize(width: 7, height: 5)
     private static let markFill = NSColor(srgbRed: 18 / 255, green: 18 / 255, blue: 20 / 255, alpha: 1)
@@ -98,10 +101,13 @@ final class PhotoCard: GridCard {
     override func appearanceChanged() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        picture.backgroundColor = Chrome.resolve(Chrome.Palette.window.fill, in: self)
+        let fillColor = usesFileViewAppearance ? FileViewPalette.picture : Chrome.Palette.window.fill
+        let accent = usesFileViewAppearance ? FileViewPalette.selection : Chrome.Palette.window.accent
+        let unread = usesFileViewAppearance ? FileViewPalette.unread : Chrome.Palette.window.accent
+        picture.backgroundColor = Chrome.resolve(fillColor, in: self)
         fill.backgroundColor = Chrome.resolve(Chrome.Palette.card.accent, in: self)
-        ring.borderColor = Chrome.resolve(Chrome.Palette.window.accent, in: self)
-        dotLayer?.sublayers?.first?.backgroundColor = Chrome.resolve(Chrome.Palette.window.accent, in: self)
+        ring.borderColor = Chrome.resolve(accent, in: self)
+        dotLayer?.sublayers?.first?.backgroundColor = Chrome.resolve(unread, in: self)
         CATransaction.commit()
     }
 
@@ -110,14 +116,15 @@ final class PhotoCard: GridCard {
     /// The badges in a row from the picture's top left (after the ⧉ chip of a pair), each on the dark chip fill.
     private func layoutBadges(in rect: CGRect) {
         let badges = showsBadges ? FileFactsText.badges(item.facts, format: item.format) : []
-        while badgeLabels.count < badges.count {
+        let badgeCount = usesFileViewAppearance && bounds.width < 160 ? min(1, badges.count) : badges.count
+        while badgeLabels.count < badgeCount {
             let badge = MediaBadge()
             addSubview(badge)
             badgeLabels.append(badge)
         }
-        var x = rect.minX + Self.markInset + (isPaired && showsNames ? Self.chipSize.width + 4 : 0)
+        var x = rect.minX + Self.markInset + (showsPairMark ? Self.chipSize.width + 4 : 0)
         for (i, label) in badgeLabels.enumerated() {
-            guard i < badges.count else { label.isHidden = true; continue }
+            guard i < badgeCount else { label.isHidden = true; continue }
             let badge = badges[i]
             label.show(badge)
             let size = label.intrinsicContentSize
@@ -131,13 +138,14 @@ final class PhotoCard: GridCard {
 
     /// The progress seam and the timecode share the lower edge. Lift the timecode clear of an on-image caption.
     private func layoutFacts(in rect: CGRect, captionTop: CGFloat?) {
-        let progress = showsFacts ? item.progress : nil
+        let progress = showsFacts || usesFileViewAppearance ? item.progress : nil
         track.isHidden = progress == nil
         if let progress {
             track.frame = CGRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2)
             fill.frame = CGRect(x: 0, y: 0, width: (rect.width * min(1, max(0, progress))).rounded(), height: 2)
         }
-        let line = showsFacts ? lengthText : ""
+        // Duration and progress are playback cues, so keep them visible when detailed metadata is off.
+        let line = showsFacts || usesFileViewAppearance && item.facts?.isVideo == true ? lengthText : ""
         let size = lengthChip.intrinsicContentSize
         let bottom = captionTop.map { $0 - 4 } ?? (rect.maxY - 8)
         let y = bottom - size.height
@@ -151,21 +159,25 @@ final class PhotoCard: GridCard {
 
     /// Square: the slot's box. Aspect: the image fitted in the box inset by 8 pt (that box while there is none).
     override var lastOpenedHighlightRect: CGRect {
-        style == .square && names == .below && showsNames ? bounds : pictureRect
+        if !usesFileViewAppearance && style == .square && names == .below && showsNames { return bounds }
+        return pictureRect
     }
     override var lastOpenedHighlightRadius: CGFloat { pictureCornerRadius }
-    override var lastOpenedHighlightOutset: CGFloat { 4 }
+    override var lastOpenedHighlightOutset: CGFloat { usesFileViewAppearance ? 6 : 4 }
 
     /// Small tiles keep restrained corners; every contour follows the same radius.
-    var pictureCornerRadius: CGFloat { min(8, min(pictureRect.width, pictureRect.height) * 0.08) }
+    var pictureCornerRadius: CGFloat {
+        min(usesFileViewAppearance ? 7 : 8, min(pictureRect.width, pictureRect.height) * 0.08)
+    }
 
     var pictureRect: CGRect {
-        let side = bounds.width
+        let slot = CGRect(x: 0, y: 0, width: bounds.width, height: boxHeight)
         switch style {
         case .square:
-            return CGRect(x: 0, y: 0, width: side, height: boxHeight)
+            return slot
         case .aspect:
-            let box = CGRect(x: 0, y: 0, width: side, height: boxHeight).insetBy(dx: Self.aspectInset, dy: Self.aspectInset)
+            if usesFileViewAppearance { return slot }
+            let box = slot.insetBy(dx: Self.aspectInset, dy: Self.aspectInset)
             guard let image, image.width > 0, image.height > 0, box.width > 0 else { return box }
             let scale = min(box.width / CGFloat(image.width), box.height / CGFloat(image.height))
             let w = CGFloat(image.width) * scale, h = CGFloat(image.height) * scale
@@ -195,7 +207,10 @@ final class PhotoCard: GridCard {
         return FileFactsText.posterLine(item.facts, bytes: item.bytes) ?? ""
     }
 
-    private var showsBadges: Bool { showsNames && bounds.width >= Self.badgesFrom }
+    private var showsBadges: Bool {
+        usesFileViewAppearance ? showsFileViewData : (showsNames && bounds.width >= Self.badgesFrom)
+    }
+    private var showsPairMark: Bool { isPaired && (showsNames || usesFileViewAppearance) }
 
     private func fillStrip() {
         guard let stripSize else { return }
@@ -271,12 +286,16 @@ final class PhotoCard: GridCard {
     private func updateRing() {
         ring.isHidden = !isSelected
         picture.borderWidth = isHovered && !isSelected ? 1 : 0
+        if usesFileViewAppearance, names == .below {
+            nameLabel.textColor = isSelected ? FileViewPalette.accent : .labelColor
+        }
     }
 
     private var showsStrip: Bool {
         // A video's picture carries its length chip and progress; its facts are the line under its name. With
         // `auto` names on a small tile the band with the name takes the strip's place.
-        guard isHovered, showsNames, !showsFacts, names != .auto else { return false }
+        guard isHovered, showsNames, !showsFacts, names != .auto,
+              !usesFileViewAppearance || showsFileViewData else { return false }
         let text = stripText
         return !text.format.isEmpty || !text.size.isEmpty
     }
@@ -288,7 +307,7 @@ final class PhotoCard: GridCard {
         var made = false
         if isUnseen, dotLayer == nil { makeDot(); made = true }
         dotLayer?.isHidden = !isUnseen
-        let chip = isPaired && showsNames
+        let chip = showsPairMark
         if chip, chipLayer == nil { makeChip(); made = true }
         chipLayer?.isHidden = !chip
         let shows = showsStrip
@@ -307,7 +326,8 @@ final class PhotoCard: GridCard {
         let dot = CALayer()
         dot.frame = CGRect(x: Self.dotRing, y: Self.dotRing, width: Self.dot, height: Self.dot)
         dot.cornerRadius = Self.dot / 2
-        dot.backgroundColor = Chrome.resolve(Chrome.Palette.window.accent, in: self)
+        let accent = usesFileViewAppearance ? FileViewPalette.unread : Chrome.Palette.window.accent
+        dot.backgroundColor = Chrome.resolve(accent, in: self)
         halo.addSublayer(dot)
         layer?.insertSublayer(halo, below: ring)
         dotLayer = halo
@@ -369,14 +389,17 @@ final class PhotoCard: GridCard {
         picture.frame = rect
         picture.contentsGravity = style == .square ? .resizeAspectFill : .resizeAspect
         picture.cornerRadius = radius
-        ring.frame = rect
-        ring.cornerRadius = radius
+        let outset: CGFloat = usesFileViewAppearance ? 4 : 0
+        ring.frame = rect.insetBy(dx: -outset, dy: -outset)
+        ring.cornerRadius = radius + outset
+        hairline.isHidden = usesFileViewAppearance
         hairline.frame = ring.bounds.insetBy(dx: ring.borderWidth, dy: ring.borderWidth)
         hairline.cornerRadius = max(0, radius - ring.borderWidth)
         if let dotLayer {
             let side = Self.dot + 2 * Self.dotRing
-            dotLayer.frame = CGRect(x: rect.maxX - Self.markInset - Self.dot - Self.dotRing,
-                                    y: rect.minY + Self.markInset - Self.dotRing, width: side, height: side)
+            let inset: CGFloat = usesFileViewAppearance ? 7 : Self.markInset - Self.dotRing
+            dotLayer.frame = CGRect(x: rect.maxX - inset - side, y: rect.minY + inset,
+                                    width: side, height: side)
         }
         chipLayer?.frame = CGRect(origin: CGPoint(x: rect.minX + Self.markInset, y: rect.minY + Self.markInset),
                                   size: Self.chipSize)
@@ -395,15 +418,18 @@ final class PhotoCard: GridCard {
         layoutBadges(in: rect)
         // `auto` on a small tile: the name and its facts as a band over the picture while the pointer is on it.
         let band = names == .auto
+        factsLabel.font = usesFileViewAppearance
+            ? .monospacedDigitSystemFont(ofSize: min(12, max(10, rect.width * 0.064)), weight: .regular)
+            : .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let fitsName = names == .below || rect.height >= 24
         let named = showsNames && fitsName && names != .off && (!band || isHovered)
         nameLabel.isHidden = !named
         shade.isHidden = !(named && (names == .photo || band))
         if band {
-            nameLabel.font = Chrome.Text.font(.label, weight: .medium)
+            nameLabel.font = usesFileViewAppearance ? Self.fileViewNameFont : Chrome.Text.font(.label, weight: .medium)
             nameLabel.textColor = Chrome.Palette.overMedia.text
             nameLabel.shadow = nil
-            let hasFacts = rect.height >= 44 && !factsLabel.stringValue.isEmpty
+            let hasFacts = rect.height >= 44 && !factsLabel.stringValue.isEmpty && (!usesFileViewAppearance || showsFileViewData)
             let height = min(rect.height, hasFacts ? 44 : 32)
             shade.frame = CGRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
             nameLabel.frame = CGRect(x: rect.minX + 6, y: rect.maxY - (hasFacts ? 36 : 20), width: max(0, rect.width - 12), height: 16)
@@ -411,28 +437,37 @@ final class PhotoCard: GridCard {
             factsLabel.textColor = Chrome.Palette.overMedia.secondaryText
             factsLabel.frame = CGRect(x: rect.minX + 6, y: rect.maxY - 19, width: max(0, rect.width - 12), height: 14)
         } else if names == .photo {
-            nameLabel.font = Chrome.Text.font(.label, weight: .medium)
+            nameLabel.font = usesFileViewAppearance ? Self.fileViewNameFont : Chrome.Text.font(.label, weight: .medium)
             nameLabel.textColor = Chrome.Palette.overMedia.text
             nameLabel.shadow = nil
             // Above the strip while it shows.
             let bottom = rect.maxY - (strip?.isHidden == false ? stripHeight : 0)
-            let band = min(rect.height, 32)
+            let hasFacts = usesFileViewAppearance && showsFileViewData && rect.height >= 44 && !line.isEmpty
+            let band = min(rect.height, hasFacts ? 44 : 32)
             shade.frame = CGRect(x: rect.minX, y: bottom - band, width: rect.width, height: band)
-            nameLabel.frame = CGRect(x: rect.minX + 6, y: bottom - 20, width: max(0, rect.width - 12), height: 16)
-            factsLabel.isHidden = true
+            nameLabel.frame = CGRect(x: rect.minX + 6, y: bottom - (hasFacts ? 36 : 20), width: max(0, rect.width - 12), height: 16)
+            factsLabel.isHidden = !named || !hasFacts
+            factsLabel.textColor = Chrome.Palette.overMedia.secondaryText
+            factsLabel.frame = CGRect(x: rect.minX + 6, y: bottom - 19, width: max(0, rect.width - 12), height: 14)
         } else {
-            nameLabel.font = Chrome.Text.font(.label)
-            nameLabel.textColor = showsFactsLine ? Chrome.Palette.window.label : Chrome.Palette.window.secondaryLabel
+            nameLabel.font = usesFileViewAppearance ? Self.fileViewNameFont : Chrome.Text.font(.label)
+            nameLabel.textColor = usesFileViewAppearance
+                ? (isSelected ? FileViewPalette.accent : .labelColor)
+                : (showsFactsLine ? Chrome.Palette.window.label : Chrome.Palette.window.secondaryLabel)
             nameLabel.shadow = nil
             // Under the picture as drawn: a picture fitted narrower than its slot (Aspect) has its text at its own edges.
             let x = style == .aspect ? rect.minX : 0
             let width = max(0, bounds.width - 2 * x)
-            nameLabel.frame = CGRect(x: x, y: boxHeight + 3, width: width, height: 16)
+            let top = boxHeight + (usesFileViewAppearance ? 6 : 3)
+            let nameHeight: CGFloat = usesFileViewAppearance ? 18 : 16
+            nameLabel.frame = CGRect(x: x, y: top, width: width, height: nameHeight)
             factsLabel.isHidden = !(named && names == .below && showsFactsLine) || factsLabel.stringValue.isEmpty
-            factsLabel.textColor = Chrome.Palette.window.secondaryLabel
-            factsLabel.frame = CGRect(x: x, y: boxHeight + 3 + 16, width: width, height: 14)
+            factsLabel.textColor = usesFileViewAppearance ? FileViewPalette.caption : Chrome.Palette.window.secondaryLabel
+            factsLabel.frame = CGRect(x: x, y: top + nameHeight, width: width, height: usesFileViewAppearance ? 16 : 14)
         }
-        layoutFacts(in: rect, captionTop: shade.isHidden ? nil : nameLabel.frame.minY)
+        let captionTop = shade.isHidden ? nil : shade.frame.minY
+        layoutFacts(in: rect, captionTop: usesFileViewAppearance ? captionTop : (shade.isHidden ? nil : nameLabel.frame.minY))
+        layoutFileViewIndicators(in: rect, clearOf: captionTop)
         // Overlays share the picture's silhouette, including its lower corners.
         clip(shade, to: rect, radius: radius)
         clip(track, to: rect, radius: radius)
@@ -441,6 +476,37 @@ final class PhotoCard: GridCard {
         }
         CATransaction.commit()
     }
+    private func layoutFileViewIndicators(in rect: CGRect, clearOf captionTop: CGFloat?) {
+        if usesFileViewAppearance, isLastOpened, lastOpenedChip == nil {
+            let chip = ChipView(font: .systemFont(ofSize: 10, weight: .semibold),
+                               fill: Chrome.Palette.overMedia.glassTint.withAlphaComponent(0.82))
+            chip.text = "Last opened"
+            chip.textColor = FileViewPalette.lastOpened
+            lastOpenedChip = chip
+            addSubview(chip)
+        }
+        if let chip = lastOpenedChip {
+            let size = chip.intrinsicContentSize
+            let bottom = captionTop ?? rect.maxY
+            let y = bottom - size.height - 5
+            chip.isHidden = !usesFileViewAppearance || !isLastOpened || y < rect.minY + 24
+                || size.width + 12 > rect.width
+            chip.frame = CGRect(x: rect.minX + 5, y: y, width: size.width, height: size.height)
+        }
+
+        let unavailable = usesFileViewAppearance && item.isDimmed && image == nil
+        if unavailable, unavailableIcon == nil {
+            let icon = GlyphView(ChromeGlyph.warning, color: FileViewPalette.lastOpened, lineWidth: 1.5)
+            unavailableIcon = icon
+            addSubview(icon)
+        }
+        if let icon = unavailableIcon {
+            icon.isHidden = !unavailable
+            let side: CGFloat = min(24, rect.height / 2)
+            icon.frame = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
+        }
+    }
+
     private func clip(_ layer: CALayer, to rect: CGRect, radius: CGFloat, local: Bool = false) {
         let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
         mask.frame = layer.bounds

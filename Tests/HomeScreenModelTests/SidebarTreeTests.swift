@@ -70,6 +70,21 @@ import Testing
         #expect(shape(tree) == ["# Favorites", "Disk 10", "Disk 2", "# Places", "Home", "Disk 1", "Disk 2", "Disk 10"])
     }
 
+    @Test func repeatedListingsKeepOnlyTheMissingCurrentBranch() {
+        var t = tree
+        let path = "/Volumes/T"
+        let entries = (0..<1200).map { folder("Row-\($0)", in: path) }
+        _ = t.follow(.folder(url(path + "/Row-987/Deep")))
+        t.setChildren(entries, of: url(path))
+        t.setChildren(entries, of: url(path))
+        #expect(shape(t).filter { $0.contains("Row-") }.count == entries.count)
+        t.setChildren([], of: url(path))
+        #expect(shape(t).filter { $0.contains("Row-") }.count == 1)
+        #expect(shape(t).contains { $0.contains("Row-987") })
+        t.setChildren(entries, of: url(path))
+        #expect(shape(t).filter { $0.contains("Row-") }.count == entries.count)
+    }
+
     @Test func expandAsksOnceThenShowsChildren() {
         var t = tree
         let asked = t.expand(url("/Volumes/T"))

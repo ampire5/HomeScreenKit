@@ -59,7 +59,7 @@ import HomeScreenModel
                                                     trackingMode: .selectOne, target: nil, action: nil)
     /// The sort fields as text segments: the active one carries its direction (↑ ↓), a click on it reverses.
     private let sortControl = NSSegmentedControl()
-    private var crumbs: [(title: String, location: BrowserLocation)] = []
+    private(set) var crumbs: [(title: String, location: BrowserLocation)] = []
     private var pageFilterTitles: [String] = []
     private var selectedPageFilter: Int?
     private var selectedKindFilter = BrowserKindFilter.all
@@ -347,7 +347,10 @@ import HomeScreenModel
     private var historyGroup: NSToolbarItemGroup { items[.history] as! NSToolbarItemGroup }
     private var cardsGroup: NSToolbarItemGroup { items[.cards] as! NSToolbarItemGroup }
     private var pathMenu: NSMenu { (items[.path] as! NSMenuToolbarItem).menu }
-    var searchField: NSSearchField { (items[.search] as! NSSearchToolbarItem).searchField }
+    weak var embeddedSearch: NSSearchField?
+    var onFocusEmbeddedSearch: (() -> Void)?
+    var onNavigationChange: (() -> Void)?
+    var searchField: NSSearchField { embeddedSearch ?? (items[.search] as! NSSearchToolbarItem).searchField }
 
     // MARK: NSToolbarDelegate
 
@@ -398,6 +401,7 @@ import HomeScreenModel
         crumbs = path
         windowTitle = path.last?.title ?? ""
         resetPathMenu()
+        onNavigationChange?()
         reportWindowText()
     }
 
@@ -407,6 +411,7 @@ import HomeScreenModel
         crumbs = []
         windowTitle = title
         resetPathMenu()
+        onNavigationChange?()
         reportWindowText()
     }
 
@@ -496,7 +501,10 @@ import HomeScreenModel
         return true
     }
 
-    func focusFilter() { (items[.search] as? NSSearchToolbarItem)?.beginSearchInteraction() }
+    func focusFilter() {
+        if let onFocusEmbeddedSearch { onFocusEmbeddedSearch() }
+        else { (items[.search] as? NSSearchToolbarItem)?.beginSearchInteraction() }
+    }
 
     // MARK: Clicks
 
@@ -778,6 +786,7 @@ import HomeScreenModel
         searchField.stringValue = ""
         onFilterText?("")
         onFilterEnd?()
+        onNavigationChange?()
         return true
     }
 }

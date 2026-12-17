@@ -1,0 +1,84 @@
+import AppKit
+import HomeScreenKit
+import Testing
+
+@MainActor @Suite struct MissionTabHostTests {
+    private final class Host: MissionTabHost {
+        var window: NSWindow? { nil }
+        var dragDomain: AnyObject? { nil }
+        var tabs: [MissionTabStrip.Tab] = [
+            .init(id: 10, title: "Lake", subtitle: "", symbol: "folder", picture: nil, isSelected: true, isPinned: false),
+            .init(id: 20, title: "Hill", subtitle: "", symbol: "folder", picture: nil, isSelected: false, isPinned: false)
+        ]
+        var actions: [String] = []
+        func scheduleTabRefresh() {}
+        func newTab() { actions.append("new") }
+        func showTabOverview() { actions.append("overview") }
+        func selectTab(_ id: Int) { actions.append("select \(id)") }
+        func toggleTabPin(_ id: Int) { actions.append("pin \(id)") }
+        func closeTab(_ id: Int) { actions.append("close \(id)") }
+        func moveTab(_ id: Int, from source: any MissionTabHost, gap: Int) -> Bool { false }
+        func detachTab(_ id: Int, at point: NSPoint) {}
+        func acceptsTabWindow(_ window: NSWindow) -> Bool { false }
+    }
+
+    private func buttons(_ view: NSView) -> [NSButton] {
+        if let button = view as? NSButton { return [button] }
+        return view.subviews.flatMap { buttons($0) }
+    }
+
+    @Test func backgroundMenuDoesNotSelectOrRetargetTabs() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let host = Host()
+        strip.refresh(host: host)
+        let button = try #require(buttons(strip).first { $0.toolTip == "Hill" })
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1,
+            clickCount: 1, pressure: 1))
+        let menu = try #require(button.menu(for: event))
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: 3)
+        #expect(host.actions == ["pin 20", "close 20"])
+        host.tabs[1] = .init(id: 20, title: "Hill", subtitle: "", symbol: "folder",
+                             picture: nil, isSelected: false, isPinned: true)
+        menu.performActionForItem(at: 3)
+        let pinned = try #require(button.menu(for: event))
+        #expect(pinned.items.first?.title == "Unpin Tab")
+        #expect(pinned.items.last?.isEnabled == false)
+        let other = Host()
+        strip.refresh(host: other)
+        menu.performActionForItem(at: 0)
+        #expect(other.actions.isEmpty)
+        #expect(host.actions.count == 2)
+        other.tabs.removeFirst()
+        let only = try #require(button.menu(for: event))
+        #expect(only.items[1].isEnabled == false)
+        #expect(only.items.last?.isEnabled == false)
+    }
+
+    @Test func retainedButtonsUseCurrentHostAndStableIDs() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let first = Host()
+        strip.refresh(host: first)
+        let lake = try #require(buttons(strip).first { $0.toolTip == "Lake" })
+        weak var observed: Host?
+        do {
+            let next = Host()
+            observed = next
+            next.tabs.reverse()
+            strip.refresh(host: next)
+            let controls = buttons(strip)
+            #expect(lake === controls.first { $0.toolTip == "Lake" })
+            lake.performClick(nil)
+            try #require(controls.first { $0.toolTip == "Pin Tab" && $0.tag == 10 }).performClick(nil)
+            try #require(controls.first { $0.toolTip == "Close Tab" && $0.tag == 10 }).performClick(nil)
+            try #require(controls.first { $0.toolTip == "New Tab" }).performClick(nil)
+            try #require(controls.first { $0.toolTip?.hasPrefix("Tab Overview") == true }).performClick(nil)
+            #expect(next.actions == ["select 10", "pin 10", "close 10", "new", "overview"])
+        }
+        #expect(observed == nil)
+        #expect(first.actions.isEmpty)
+    }
+}
