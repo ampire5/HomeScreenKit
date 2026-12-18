@@ -257,7 +257,6 @@ public final class HomeSidebar: NSView {
     private let foldButton = SidebarChromeButton()
     private let hideButton = SidebarChromeButton()
     private let footerRule = NSBox()
-    private let searchBackground = NSView()
     private let searchField = SidebarSearchField()
     private var visibleRowHeight: CGFloat { searchEnabled ? (isSearching ? 36 : 34) : Self.rowHeight }
     private let searchStatus = NSTextField(wrappingLabelWithString: "")
@@ -301,12 +300,6 @@ public final class HomeSidebar: NSView {
         searchField.delegate = self
         searchField.isHidden = true
         searchField.onClick = { [weak self] in self?.beginSearch() }
-        searchBackground.isHidden = true
-        searchBackground.setAccessibilityElement(false)
-        searchBackground.wantsLayer = true
-        searchBackground.layer?.cornerRadius = 7
-        searchBackground.layer?.backgroundColor = MissionSidebarPalette.field.cgColor
-        addSubview(searchBackground)
         addSubview(searchField)
         searchStatus.font = .systemFont(ofSize: 11)
         searchStatus.textColor = .secondaryLabelColor
@@ -398,12 +391,16 @@ public final class HomeSidebar: NSView {
         if searchEnabled { Chrome.Palette.overMedia.apply(to: self) } else { appearance = nil }
         wantsLayer = searchEnabled
         layer?.backgroundColor = searchEnabled ? MissionSidebarPalette.background.cgColor : nil
-        searchBackground.isHidden = !searchEnabled
         searchField.isHidden = !searchEnabled
         searchField.font = .systemFont(ofSize: 13)
         searchField.textColor = MissionSidebarPalette.text
-        searchField.isBezeled = false
-        searchField.drawsBackground = false
+        // Preserve NSSearchFieldCell's native search and clear button insets,
+        // including the editable text area and the rounded focus ring.
+        searchField.isBezeled = true
+        searchField.bezelStyle = .roundedBezel
+        searchField.drawsBackground = true
+        searchField.backgroundColor = MissionSidebarPalette.field
+        searchField.focusRingType = .default
         searchStatus.textColor = MissionSidebarPalette.muted
         dropIndicator.fillColor = searchEnabled ? MissionSidebarPalette.blue : .controlAccentColor
         sourceButton.isHidden = !searchEnabled
@@ -754,11 +751,8 @@ public final class HomeSidebar: NSView {
             searchBackButton.frame = CGRect(x: gutter, y: top, width: 25, height: 26)
             sourceButton.frame = CGRect(x: gutter + backWidth, y: top, width: max(0, searchWidth - 31 - backWidth), height: 26)
             locateButton.frame = CGRect(x: max(gutter, bounds.width - gutter - 27), y: top, width: 27, height: 26)
-            searchBackground.frame = CGRect(x: gutter, y: top + 35, width: searchWidth, height: 28)
-            // AppKit places the search cell contents at their native height.
-            let searchHeight = ceil(searchField.intrinsicContentSize.height)
-            searchField.frame = CGRect(x: gutter + 3, y: searchBackground.frame.midY - searchHeight / 2,
-                                       width: max(0, searchWidth - 6), height: searchHeight)
+            // The field owns its bezel, buttons and text editor geometry.
+            searchField.frame = CGRect(x: gutter, y: top + 35, width: searchWidth, height: 28)
             branchMenuButton.frame = CGRect(x: gutter, y: top + 70, width: 23, height: 22)
             branchParentButton.frame = CGRect(x: gutter + 25, y: top + 70, width: max(0, searchWidth - 25), height: 22)
             branchHint.frame = CGRect(x: gutter + 6, y: top + 74, width: max(0, searchWidth - 12), height: 16)

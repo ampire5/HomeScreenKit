@@ -114,6 +114,37 @@ import Testing
         #expect(window.firstResponder === view.browser)
     }
 
+    @Test func searchUsesNativeInsetForPlaceholderEditorAndClearButton() async throws {
+        let (_, view, window) = await home()
+        view.sidebarGlobalSearch = { _ in [] }
+        let field = try searchField(of: view)
+        let cell = try #require(field.cell as? NSSearchFieldCell)
+        for global in [false, true] {
+            window.makeFirstResponder(view.browser)
+            #expect(view.sidebarView.focusSearch(global: global))
+            view.layoutSubtreeIfNeeded()
+            #expect(field.isBezeled)
+            #expect(field.bezelStyle == .roundedBezel)
+            #expect(field.focusRingType == .default)
+            #expect(field.placeholderString == (global ? "Search Everything" : "Find folders　/"))
+            let text = cell.searchTextRect(forBounds: field.bounds)
+            let magnifier = cell.searchButtonRect(forBounds: field.bounds)
+            // The native button hit rectangle includes two points of trailing padding.
+            #expect(text.minX >= magnifier.maxX - 2)
+            #expect(text.minX >= 20)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            let editorFrame = field.convert(editor.bounds, from: editor)
+            #expect(editorFrame.minX >= text.minX - 1)
+            let padding = editor.textContainerInset.width + (editor.textContainer?.lineFragmentPadding ?? 0)
+            #expect(editorFrame.minX + padding >= magnifier.maxX)
+            setQuery("sample", field: field, view: view)
+            let clear = cell.cancelButtonRect(forBounds: field.bounds)
+            #expect(cell.searchTextRect(forBounds: field.bounds).maxX <= clear.minX)
+            #expect(!clear.isEmpty)
+            view.sidebarView.endSearch(restoreFocus: true)
+        }
+    }
+
     @Test func standaloneSidebarRoutesSourcesAndIndexedSort() async throws {
         _ = NSApplication.shared
         let sidebar = HomeSidebar()
