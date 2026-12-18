@@ -367,11 +367,13 @@ import HomeScreenModel
 
     private final class ResizeEdge: NSView {
         private weak var strip: MissionTabStrip?
+        private var pointer: MissionResizeCursor?
         private var dragStart: (y: CGFloat, height: CGFloat)?
 
         init(strip: MissionTabStrip) {
             self.strip = strip
             super.init(frame: .zero)
+            pointer = MissionResizeCursor(grip: self, cursor: .resizeUpDown)
             toolTip = "Drag to Resize Tabs"
             setAccessibilityElement(true)
             setAccessibilityRole(.slider)
@@ -386,15 +388,12 @@ import HomeScreenModel
             NSBezierPath(roundedRect: grip, xRadius: 1, yRadius: 1).fill()
         }
 
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .resizeUpDown)
-        }
-
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
             guard let strip else { return }
+            pointer?.begin(event)
             dragStart = (event.locationInWindow.y, strip.displayedHeight)
         }
 
@@ -407,14 +406,22 @@ import HomeScreenModel
         override func mouseUp(with event: NSEvent) {
             guard let dragStart else { return }
             self.dragStart = nil
+            pointer?.end(event)
             if strip?.displayedHeight != dragStart.height {
                 NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
+            pointer?.cancel()
             dragStart = nil
             super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidHide() {
+            pointer?.cancel()
+            dragStart = nil
+            super.viewDidHide()
         }
 
         override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }

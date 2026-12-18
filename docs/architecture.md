@@ -240,6 +240,11 @@ host moves the retained strip between views. See MissionTabHostTests.
 Hosts can reserve the top of the split panes with `HomeView(source:tabStripHeight:)`.
 `setTabStripHeight` adjusts the existing pane constraints and inspector inset.
 `pilotSelectionRevision` lets asynchronous commands reject a changed selection.
+MissionResizeCursor tracks a clipped resize grip in the key window. The grip
+owner forwards drag begin, end and cancellation. Exiting restores the arrow
+only if the grip still owns the displayed resize cursor and no drag is active.
+MissionTitleTests in Loupe exercises both tab and sidebar grip sizes.
+
 MissionTabStrip preserves manual scrolling on a background update. AppKit
 periodic drag updates scroll the strip near its edges while dragging. A valid
 drop uses the same pinned boundary for the marker and the final insertion.
