@@ -270,6 +270,14 @@ exclude hidden folders. The browser keeps anchors for collapse and section jumps
 listing. `selectedCardPicture` and `onSelectedCardPicture` expose only pictures already supplied to a
 live card. See `HomeBrowserGridTests` and `MixedFolderWindowTests`.
 
+A native host with its own grid may present `HomeSidebar` directly. Install the current
+`SidebarNavigation.presentation`, enable search consistently with the model, forward disclosure and
+section callbacks to `SidebarNavigation`, and route destination and stable row menu callbacks through
+the host. Retain the same view across visibility changes. Call `suspendPresentation()` before
+hiding and `resumePresentation()` after revealing to preserve its viewport and search focus.
+Hosts can provide `onPresentSources` for their own source picker, and opt into search ordering
+with `searchSortEnabled` and `sortedGlobalSearch`. Local matches retain their branch scope;
+indexed queries receive the selected field and direction.
 The sidebar keeps the complete logical tree for navigation and reuses row views within the visible range.
 It builds the rendered rows, their branch identities and the followed row together when the tree changes.
 Scroll geometry uses the uniform row height and does not depend on offscreen views. Visible rows expose opening,

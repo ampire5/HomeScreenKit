@@ -6,7 +6,8 @@ import HomeScreenModel
 /// under them, from a `SidebarTree`. A click on a row opens it in the browser, on its
 /// triangle opens or closes it; ↑ ↓ ← → move the lit row as in Finder and Return opens it; Tab gives the keys back.
 /// A row whose folders take long to list shows a small spinner where its count goes.
-final class HomeSidebar: NSView {
+public final class HomeSidebar: NSView {
+    public static var openInNewTabItem: HomeMenuItem { HomeFileTab.openMenuItem }
     /// The column the sidebar takes by default.
     static let width: CGFloat = 240
     /// How narrow and how wide it can be kept; shown, it is at most a third of the window (`HomeView.widestSidebar`).
@@ -27,7 +28,7 @@ final class HomeSidebar: NSView {
     }
 
     /// Compact indent with guides (`home-sidebar-indent=compact`), or the same step at every level.
-    var compactIndent = true {
+    public var compactIndent = true {
         didSet { if compactIndent != oldValue { rebuild() } }
     }
     private static let top: CGFloat = 4
@@ -109,32 +110,35 @@ final class HomeSidebar: NSView {
         return Task.isCancelled ? [] : urls
     }
 
-    var onOpen: ((BrowserLocation) -> Void)?
-    var canOpenInNewTab: ((HomeSidebarRow) -> Bool)?
-    var onChooseRoot: ((SidebarTree.Root?) -> Void)?
-    var onMoveFavorite: ((URL, URL?) -> Void)?
-    var onExpand: ((URL) -> Void)?
-    var onCollapse: ((URL) -> Void)?
-    var onToggleSection: ((String) -> Void)?
-    var onLocateFolder: (() -> Void)?
-    var onFoldFolders: (() -> Void)?
-    var onToggleVisibility: (() -> Void)?
-    var onOpenFolder: (() -> Void)? { didSet { openFolderButton.isHidden = !searchEnabled || onOpenFolder == nil } }
+    /// A host may supply its own source menu, including pages outside the folder tree.
+    public var sourceTitle: ((BrowserLocation) -> String?)?
+    public var onPresentSources: ((NSView, NSPoint) -> Void)?
+    public var onOpen: ((BrowserLocation) -> Void)?
+    public var canOpenInNewTab: ((HomeSidebarRow) -> Bool)?
+    public var onChooseRoot: ((SidebarTree.Root?) -> Void)?
+    public var onMoveFavorite: ((URL, URL?) -> Void)?
+    public var onExpand: ((URL) -> Void)?
+    public var onCollapse: ((URL) -> Void)?
+    public var onToggleSection: ((String) -> Void)?
+    public var onLocateFolder: (() -> Void)?
+    public var onFoldFolders: (() -> Void)?
+    public var onToggleVisibility: (() -> Void)?
+    public var onOpenFolder: (() -> Void)? { didSet { openFolderButton.isHidden = !searchEnabled || onOpenFolder == nil } }
 
-    var currentLocation: BrowserLocation = .places {
+    public var currentLocation: BrowserLocation = .places {
         didSet { if searchEnabled { updateSourceButton() } }
     }
     /// Tab: the keys go back to the grid.
-    var onEndKeys: (() -> Void)?
+    public var onEndKeys: (() -> Void)?
     /// A click on a row: the keys stay with (or go to) the browser.
-    var onClickKeys: (() -> Void)?
+    public var onClickKeys: (() -> Void)?
     /// A row's context menu (`HomeSource.sidebarMenu(for:)`); none, or no items: no menu.
-    var menuItems: ((HomeSidebarRow) -> [HomeMenuItem])?
+    public var menuItems: ((HomeSidebarRow) -> [HomeMenuItem])?
     /// An item of a row's menu was chosen.
-    var onMenu: ((String, HomeSidebarRow) -> Void)?
+    public var onMenu: ((String, HomeSidebarRow) -> Void)?
     /// How long a row lists before its spinner shows.
     var slowAfter: Duration = .milliseconds(300)
-    var contentTopInset = HomeBrowserView.defaultTopInset {
+    public var contentTopInset = HomeBrowserView.defaultTopInset {
         didSet { if contentTopInset != oldValue { needsLayout = true } }
     }
 
@@ -147,7 +151,7 @@ final class HomeSidebar: NSView {
         install(SidebarPresentation(tree: tree, searchEnabled: searchEnabled))
     }
 
-    func install(_ next: SidebarPresentation) {
+    public func install(_ next: SidebarPresentation) {
         sidebarPresentation = next
         if isSearching, !searchesGlobally { refreshSearch() }
         if searchEnabled {
@@ -213,7 +217,7 @@ final class HomeSidebar: NSView {
     }
     private var lines: [SidebarTree.Line] { presentation.lines }
 
-    var searchEnabled = false {
+    public var searchEnabled = false {
         didSet {
             guard searchEnabled != oldValue else { return }
             if !searchEnabled { endSearch(restoreFocus: true) }
@@ -221,9 +225,22 @@ final class HomeSidebar: NSView {
             updateTreePresentation()
         }
     }
-    var globalSearch: (@MainActor (String) async throws -> [URL])? {
+    public var globalSearch: (@MainActor (String) async throws -> [URL])? {
         didSet { updateSearchControls() }
     }
+    /// Optional indexed lookup with the user-selected field and direction.
+    public var sortedGlobalSearch: SidebarSearch.IndexedLookup? {
+        didSet { updateSearchControls() }
+    }
+    /// Show sort controls while a query is active. Existing hosts retain their default search order.
+    public var searchSortEnabled = false {
+        didSet { updateSearchControls() }
+    }
+    private var hasGlobalSearch: Bool { sortedGlobalSearch != nil || globalSearch != nil }
+    private var localOrder: FolderSearchOrder = .rank
+    private var localAscending = true
+    private var indexedOrder: SidebarSearch.IndexedSortField = .name
+    private var indexedAscending = true
     private var searchesGlobally = false
     private typealias SearchRow = (row: HomeSidebarRow, root: SidebarTree.Root?)
     private let sourceButton = SidebarChromeButton()
@@ -234,6 +251,7 @@ final class HomeSidebar: NSView {
     private let branchHint = NSTextField(labelWithString: "Folders and Drives")
     private let branchRule = NSBox()
     private let scopeControl = NSSegmentedControl()
+    private let searchOrderControl = NSSegmentedControl()
     private let scopeHint = NSTextField(labelWithString: "")
     private let openFolderButton = SidebarChromeButton()
     private let foldButton = SidebarChromeButton()
@@ -249,8 +267,8 @@ final class HomeSidebar: NSView {
     private var searchSelection: Int?
     private var searchTask: Task<Void, Never>?
     private var searchIsPending = false
-    var isSearching: Bool { searchScroll != nil }
-    var hasSearchFocus: Bool {
+    public var isSearching: Bool { searchScroll != nil }
+    public var hasSearchFocus: Bool {
         guard let responder = window?.firstResponder else { return false }
         return responder === searchField || responder === searchField.currentEditor()
     }
@@ -266,7 +284,7 @@ final class HomeSidebar: NSView {
     private var slow: Set<String> = []
     private var slowTimers: [String: Task<Void, Never>] = [:]
 
-    init() {
+    public init() {
         super.init(frame: .zero)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -303,16 +321,16 @@ final class HomeSidebar: NSView {
         document.addSubview(dropIndicator)
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { !pilotActive }
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { !pilotActive }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
+    public override func hitTest(_ point: NSPoint) -> NSView? {
         pilotActive ? nil : super.hitTest(point)
     }
 
-    override func accessibilityChildren() -> [Any]? {
+    public override func accessibilityChildren() -> [Any]? {
         pilotActive ? [] : super.accessibilityChildren()
     }
 
@@ -341,6 +359,12 @@ final class HomeSidebar: NSView {
         scopeControl.target = self
         scopeControl.action = #selector(changeScope)
         scopeControl.setAccessibilityLabel("Folder Search Scope")
+        searchOrderControl.segmentCount = 3
+        searchOrderControl.trackingMode = .selectOne
+        searchOrderControl.segmentDistribution = .fillEqually
+        searchOrderControl.target = self
+        searchOrderControl.action = #selector(changeSearchOrder)
+        searchOrderControl.setAccessibilityLabel("Sort Folders")
         for label in [branchHint, scopeHint] {
             label.font = .systemFont(ofSize: 11)
             label.textColor = MissionSidebarPalette.muted
@@ -363,7 +387,7 @@ final class HomeSidebar: NSView {
         }
         let controls: [NSView] = [sourceButton, locateButton, openFolderButton, foldButton, hideButton, footerRule,
                                   searchBackButton, branchMenuButton, branchParentButton, branchHint, branchRule,
-                                  scopeControl, scopeHint]
+                                  scopeControl, scopeHint, searchOrderControl]
         for subview in controls {
             subview.isHidden = true
             addSubview(subview)
@@ -452,7 +476,8 @@ final class HomeSidebar: NSView {
 
     private func updateSearchControls() {
         searchBackButton.isHidden = !isSearching
-        scopeControl.isHidden = !isSearching || globalSearch == nil
+        scopeControl.isHidden = !isSearching || !hasGlobalSearch
+        updateSearchOrderControl()
         scopeControl.selectedSegment = searchesGlobally ? 1 : 0
         scopeHint.isHidden = !isSearching
         scopeHint.stringValue = if searchesGlobally { "Indexed folders" }
@@ -461,6 +486,57 @@ final class HomeSidebar: NSView {
             else { "Visible branches (\(searchScope.count))" }
         updateBranchStrip()
         needsLayout = true
+    }
+
+    private func updateSearchOrderControl() {
+        let hasQuery = !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showsOrder = searchSortEnabled && isSearching && hasQuery && (!searchesGlobally || sortedGlobalSearch != nil)
+        searchOrderControl.isHidden = !showsOrder
+        guard showsOrder else { return }
+        let selected: Int
+        let ascending: Bool
+        let labels: [String]
+        if searchesGlobally {
+            selected = switch indexedOrder {
+            case .name: 0
+            case .path: 1
+            case .dateModified: 2
+            }
+            ascending = indexedAscending
+            labels = ["Name", "Path", "Date"]
+        } else {
+            selected = switch localOrder {
+            case .rank: 0
+            case .name: 1
+            case .path: 2
+            }
+            ascending = localAscending
+            labels = ["Best", "Name", "Path"]
+        }
+        for (index, label) in labels.enumerated() {
+            let directional = searchesGlobally || index != 0
+            let suffix = index == selected && directional ? (ascending ? " ↑" : " ↓") : ""
+            searchOrderControl.setLabel(label + suffix, forSegment: index)
+            let help = searchesGlobally && index == 2 ? "Date Modified" : label
+            searchOrderControl.setToolTip(help, forSegment: index)
+        }
+        searchOrderControl.selectedSegment = selected
+    }
+
+    @objc private func changeSearchOrder(_ sender: NSSegmentedControl) {
+        let index = sender.selectedSegment
+        guard (0..<3).contains(index) else { return }
+        if searchesGlobally {
+            let next: SidebarSearch.IndexedSortField = [.name, .path, .dateModified][index]
+            indexedAscending = next == indexedOrder ? !indexedAscending : next != .dateModified
+            indexedOrder = next
+        } else {
+            let next: FolderSearchOrder = [.rank, .name, .path][index]
+            guard next != .rank || localOrder != .rank else { return }
+            localAscending = next == localOrder ? !localAscending : true
+            localOrder = next
+        }
+        refreshSearch()
     }
 
     @objc private func changeScope(_ sender: NSSegmentedControl) {
@@ -475,7 +551,7 @@ final class HomeSidebar: NSView {
         defer { updateBranchStrip(); needsLayout = true }
         if case .source(let id) = currentLocation {
             let source = sidebarPresentation.sourceRows.first { $0.location == .source(id) }
-            sourceButton.configure(icon: source?.symbol ?? "rectangle.stack", label: source?.title ?? "Library")
+            sourceButton.configure(icon: source?.symbol ?? "rectangle.stack", label: source?.title ?? sourceTitle?(currentLocation) ?? "Library")
         } else {
             sourceButton.configure(icon: "folder", label: "Files")
         }
@@ -485,7 +561,12 @@ final class HomeSidebar: NSView {
         presentSources(in: self, at: NSPoint(x: sourceButton.frame.minX, y: sourceButton.frame.maxY + 2))
     }
 
-    func presentSources(in view: NSView, at point: NSPoint) {
+    public func presentSources(in view: NSView, at point: NSPoint) {
+        if let onPresentSources {
+            endSearch(restoreFocus: true)
+            onPresentSources(view, point)
+            return
+        }
         let menu = NSMenu(title: "Sources")
         HomeMenuAction.add("Files", to: menu) { [weak self] in
             guard let self else { return }
@@ -532,14 +613,14 @@ final class HomeSidebar: NSView {
 
     @objc private func hideSidebar(_ sender: Any?) { onToggleVisibility?() }
 
-    func revealCurrentFolder() {
+    public func revealCurrentFolder() {
         guard let current = sidebarPresentation.currentLine else { return }
         light(current)
     }
 
     /// An arrow over the sidebar, as over the browser: its lines take no hits, so nothing under the pointer would put
     /// back the arrow, and the divider's ↔ stayed over the list after the pointer crossed it.
-    override func updateTrackingAreas() {
+    public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if !trackingAreas.contains(where: { $0.owner === self }) {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect],
@@ -547,14 +628,14 @@ final class HomeSidebar: NSView {
         }
     }
 
-    override func cursorUpdate(with event: NSEvent) { NSCursor.arrow.set() }
+    public override func cursorUpdate(with event: NSEvent) { NSCursor.arrow.set() }
 
-    override func becomeFirstResponder() -> Bool {
+    public override func becomeFirstResponder() -> Bool {
         lineViews.values.forEach { $0.hasKeys = true }
         return true
     }
 
-    override func resignFirstResponder() -> Bool {
+    public override func resignFirstResponder() -> Bool {
         lineViews.values.forEach { $0.hasKeys = false }
         return true
     }
@@ -657,13 +738,13 @@ final class HomeSidebar: NSView {
         return url.quicklyStandardized.path
     }
 
-    override func layout() {
+    public override func layout() {
         super.layout()
         guard !pilotActive else { return }
         let gutter = Self.inset
         let searchWidth = max(0, bounds.width - 2 * gutter)
         let headerHeight: CGFloat = if !searchEnabled { 0 }
-            else if isSearching { globalSearch == nil ? 105 : 132 }
+            else if isSearching { (hasGlobalSearch ? 132 : 105) + (searchOrderControl.isHidden ? 0 : 30) }
             else { showsBranchStrip ? 112 : 80 }
         let rowsTop = contentTopInset + headerHeight
         let footerHeight: CGFloat = searchEnabled ? 41 : 0
@@ -683,7 +764,9 @@ final class HomeSidebar: NSView {
             branchHint.frame = CGRect(x: gutter + 6, y: top + 74, width: max(0, searchWidth - 12), height: 16)
             branchRule.frame = CGRect(x: gutter - 2, y: top + 94, width: searchWidth + 4, height: 1)
             scopeControl.frame = CGRect(x: gutter, y: top + 70, width: searchWidth, height: 23)
-            scopeHint.frame = CGRect(x: gutter + 5, y: rowsTop - 20, width: max(0, searchWidth - 10), height: 17)
+            let orderHeight: CGFloat = searchOrderControl.isHidden ? 0 : 30
+            scopeHint.frame = CGRect(x: gutter + 5, y: rowsTop - 20 - orderHeight, width: max(0, searchWidth - 10), height: 17)
+            searchOrderControl.frame = CGRect(x: gutter, y: rowsTop - 30, width: searchWidth, height: 24)
             searchStatus.frame = CGRect(x: gutter + 5, y: rowsTop + 9, width: max(0, searchWidth - 10), height: 35)
 
             let footerY = max(rowsTop, bounds.height - footerHeight)
@@ -718,7 +801,7 @@ final class HomeSidebar: NSView {
 
     // MARK: Mouse
 
-    override func mouseDown(with event: NSEvent) {
+    public override func mouseDown(with event: NSEvent) {
         favoritePress = nil
         let point = document.convert(event.locationInWindow, from: nil)
         guard let view = row(at: point) else { return }
@@ -757,7 +840,7 @@ final class HomeSidebar: NSView {
         return folder
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    public override func mouseDragged(with event: NSEvent) {
         guard let press = favoritePress, favoriteFolders.count > 1 else { return }
         let from = press.event.locationInWindow, to = event.locationInWindow
         guard hypot(from.x - to.x, from.y - to.y) >= 4, let row = lineViews[press.line],
@@ -798,9 +881,9 @@ final class HomeSidebar: NSView {
         return (nil, frame(of: end - 1).maxY)
     }
 
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+    public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard sender.draggingSource as? HomeSidebar === self, draggedFavorite != nil,
               let target = favoriteDrop(at: document.convert(sender.draggingLocation, from: nil)) else {
             dropIndicator.isHidden = true
@@ -815,9 +898,9 @@ final class HomeSidebar: NSView {
         return .move
     }
 
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropIndicator.isHidden = true }
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropIndicator.isHidden = true }
 
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         defer { dropIndicator.isHidden = true }
         guard sender.draggingSource as? HomeSidebar === self, let folder = draggedFavorite,
               let target = favoriteDrop(at: document.convert(sender.draggingLocation, from: nil)) else { return false }
@@ -825,7 +908,7 @@ final class HomeSidebar: NSView {
         return true
     }
 
-    override func mouseUp(with event: NSEvent) {
+    public override func mouseUp(with event: NSEvent) {
         guard let press = favoritePress else { return }
         favoritePress = nil
         let point = document.convert(event.locationInWindow, from: nil)
@@ -834,7 +917,7 @@ final class HomeSidebar: NSView {
         click(line: press.line)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    public override func menu(for event: NSEvent) -> NSMenu? {
         let point = document.convert(event.locationInWindow, from: nil)
         guard let view = row(at: point) else { return nil }
         return menu(forLine: view.tag)
@@ -922,7 +1005,7 @@ final class HomeSidebar: NSView {
 
     // MARK: Visibility
 
-    func suspendPresentation() {
+    public func suspendPresentation() {
         guard !isPresentationSuspended else { return }
         isPresentationSuspended = true
         suspendedScroll = scroll.contentView.bounds.origin
@@ -936,7 +1019,7 @@ final class HomeSidebar: NSView {
         searchTask = nil
     }
 
-    func resumePresentation() {
+    public func resumePresentation() {
         guard isPresentationSuspended else { return }
         isPresentationSuspended = false
         if let origin = suspendedScroll {
@@ -960,9 +1043,9 @@ final class HomeSidebar: NSView {
     // MARK: Search
 
     @discardableResult
-    func focusSearch(global: Bool = false) -> Bool {
+    public func focusSearch(global: Bool = false) -> Bool {
         guard searchEnabled, !pilotActive, !isPresentationSuspended, let window else { return false }
-        let useGlobal = global && globalSearch != nil
+        let useGlobal = global && hasGlobalSearch
         if isSearching {
             if useGlobal != searchesGlobally {
                 configureSearch(global: useGlobal)
@@ -1006,12 +1089,12 @@ final class HomeSidebar: NSView {
         searchField.setAccessibilityLabel(global ? "Search Everything" : "Find folders")
         let hint = global ? "Search indexed folders" : "Search known folders in visible branches"
         searchField.setAccessibilityHelp(hint)
-        searchField.toolTip = globalSearch == nil ? hint + " (/)" : hint + " (/ or Shift-/)"
+        searchField.toolTip = !hasGlobalSearch ? hint + " (/)" : hint + " (/ or Shift-/)"
         updateSearchControls()
     }
 
     @discardableResult
-    func endSearch(restoreFocus: Bool) -> Bool {
+    public func endSearch(restoreFocus: Bool) -> Bool {
         guard let origin = searchScroll else { return false }
         searchTask?.cancel()
         searchTask = nil
@@ -1044,18 +1127,26 @@ final class HomeSidebar: NSView {
         searchTask?.cancel()
         searchIsPending = false
         let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateSearchOrderControl()
+        needsLayout = true
         guard !query.isEmpty else {
             showSearchResults([], status: "Type a folder name or path")
             return
         }
         showSearchResults([], status: "Searching…")
         searchIsPending = true
-        if searchesGlobally, let globalSearch {
+        if searchesGlobally, hasGlobalSearch {
+            let sortedLookup = sortedGlobalSearch
+            let lookup = globalSearch
+            let order = indexedOrder
+            let ascending = indexedAscending
             searchTask = Task { @MainActor [weak self] in
                 do {
                     // A burst of typing submits only its last query to the host.
                     try await Task.sleep(for: .milliseconds(120))
-                    let urls = try await globalSearch(query)
+                    let urls: [URL]
+                    if let sortedLookup { urls = try await sortedLookup(query, order, ascending) }
+                    else { urls = try await lookup?(query) ?? [] }
                     guard !Task.isCancelled else { return }
                     let rows = Self.globalRows(urls)
                     self?.showSearchResults(rows, status: rows.isEmpty ? "No matching folders" : nil)
@@ -1067,10 +1158,12 @@ final class HomeSidebar: NSView {
         } else {
             let snapshot = sidebarPresentation
             let scope = searchScope
+            let order = localOrder
+            let ascending = localAscending
             searchTask = Task { @MainActor [weak self] in
                 guard !Task.isCancelled else { return }
                 let lookup = Task.detached(priority: .userInitiated) {
-                    snapshot.folderMatches(query, under: scope)
+                    snapshot.folderMatches(query, under: scope, order: order, ascending: ascending)
                 }
                 let results = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
                 guard !Task.isCancelled else { return }
@@ -1110,7 +1203,7 @@ final class HomeSidebar: NSView {
 
     // MARK: Keys
 
-    override func keyDown(with event: NSEvent) {
+    public override func keyDown(with event: NSEvent) {
         if !handleKey(event) { super.keyDown(with: event) }
     }
 
@@ -1121,7 +1214,7 @@ final class HomeSidebar: NSView {
         return nil
     }
 
-    func handleKey(_ event: NSEvent) -> Bool {
+    public func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if let global = Self.searchShortcut(event), focusSearch(global: global) { return true }
         if isSearching {
@@ -1221,13 +1314,13 @@ final class HomeSidebar: NSView {
 }
 
 extension HomeSidebar: NSSearchFieldDelegate {
-    func controlTextDidBeginEditing(_ note: Notification) { beginSearch() }
+    public func controlTextDidBeginEditing(_ note: Notification) { beginSearch() }
 
-    func controlTextDidChange(_ note: Notification) {
+    public func controlTextDidChange(_ note: Notification) {
         if isSearching { refreshSearch() }
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             return endSearch(restoreFocus: true)
@@ -1371,11 +1464,11 @@ private final class SidebarSearchField: NSSearchField {
 }
 
 extension HomeSidebar: NSDraggingSource {
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+    public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .withinApplication ? .move : []
     }
 
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+    public func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         draggedFavorite = nil
         dropIndicator.isHidden = true
     }

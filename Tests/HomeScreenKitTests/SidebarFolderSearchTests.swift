@@ -114,6 +114,60 @@ import Testing
         #expect(window.firstResponder === view.browser)
     }
 
+    @Test func standaloneSidebarRoutesSourcesAndIndexedSort() async throws {
+        _ = NSApplication.shared
+        let sidebar = HomeSidebar()
+        sidebar.searchEnabled = true
+        sidebar.searchSortEnabled = true
+        let frame = CGRect(x: 0, y: 0, width: 240, height: 600)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = sidebar
+        sidebar.frame = frame
+        var presented = false
+        sidebar.onPresentSources = { anchor, point in
+            presented = anchor === sidebar && point == .zero
+        }
+        sidebar.presentSources(in: sidebar, at: .zero)
+        #expect(presented)
+
+        let first = volume.appendingPathComponent("First", isDirectory: true)
+        var requests: [(String, SidebarSearch.IndexedSortField, Bool)] = []
+        sidebar.sortedGlobalSearch = { query, field, ascending in
+            requests.append((query, field, ascending))
+            return [first]
+        }
+        #expect(sidebar.focusSearch(global: true))
+        let field = try #require(sidebar.subviews.compactMap { $0 as? NSSearchField }.first)
+        field.stringValue = "first"
+        sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        await settle { requests.count == 1 && sidebar.titles == ["First"] }
+        #expect(requests.first?.0 == "first")
+        #expect(requests.first?.1 == .name)
+        #expect(requests.first?.2 == true)
+        let order = try #require(sidebar.subviews.compactMap { $0 as? NSSegmentedControl }
+            .first(where: { $0.segmentCount == 3 }))
+        #expect(!order.isHidden)
+        order.selectedSegment = 2
+        let action = try #require(order.action)
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        await settle { requests.count == 2 }
+        #expect(requests.last?.1 == .dateModified)
+        #expect(requests.last?.2 == false)
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        await settle { requests.count == 3 }
+        #expect(requests.last?.1 == .dateModified)
+        #expect(requests.last?.2 == true)
+        #expect(sidebar.focusSearch(global: false))
+        #expect(order.label(forSegment: 0) == "Best")
+        order.selectedSegment = 1
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        #expect(order.label(forSegment: 1) == "Name ↑")
+        #expect(sidebar.focusSearch(global: true))
+        #expect(order.label(forSegment: 2) == "Date ↑")
+        sidebar.endSearch(restoreFocus: false)
+        #expect(order.isHidden)
+    }
+
     private func home() async -> (FakeHomeSource, HomeView, NSWindow) {
         _ = NSApplication.shared
         let source = FakeHomeSource()
