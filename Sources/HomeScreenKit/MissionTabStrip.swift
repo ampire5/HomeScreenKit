@@ -190,7 +190,9 @@ import HomeScreenModel
         overview.frame = NSRect(x: bounds.width - outer - overviewWidth, y: y + 3.5, width: overviewWidth, height: 38)
 
         next.frame = NSRect(x: overview.frame.minX - gap - 25, y: y, width: 25, height: 45)
-        resizeEdge.frame = NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 6)
+        // Keep the hit target close to the visible 36 pt grip, including on wide windows.
+        let gripWidth = min(bounds.width, 56)
+        resizeEdge.frame = NSRect(x: floor(bounds.midX - gripWidth / 2), y: bounds.minY, width: gripWidth, height: 6)
         scroller.frame = NSRect(x: previous.frame.maxX + gap, y: floor((bounds.height - cardHeight) / 2),
                                 width: max(0, next.frame.minX - previous.frame.maxX - gap * 2), height: cardHeight)
         let desired = min(208, max(154, (bounds.width * 0.19).rounded())) + (cardHeight - 45) * 1.5
