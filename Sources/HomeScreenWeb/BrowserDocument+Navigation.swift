@@ -5,7 +5,7 @@ extension BrowserDocument {
     public enum Navigation: Equatable { case parent, openSelected }
 
     public var ownsInput: Bool {
-        guard let view = web.window?.firstResponder as? NSView else { return false }
+        guard let web = webIfCreated, let view = web.window?.firstResponder as? NSView else { return false }
         return view === web || view.isDescendant(of: web)
     }
 
@@ -13,7 +13,7 @@ extension BrowserDocument {
     /// Call for the currently presented grid, with the token supplied to its last reset.
     public func routeNavigation(_ event: NSEvent, place: Int, perform: (Navigation) -> Void) -> Bool {
         guard event.type == .keyDown, (123...126).contains(event.keyCode), !ownsInput,
-              let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
+              let web = webIfCreated, let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
               (window.tabGroup?.selectedWindow ?? window) === window, !web.isHiddenOrHasHiddenAncestor else { return false }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard flags.isEmpty || flags == .shift || (flags == .command && event.keyCode >= 125) else { return false }

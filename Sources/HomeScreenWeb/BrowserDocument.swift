@@ -3,7 +3,13 @@ import WebKit
 
 /// Hosts a local browser page. The caller owns its placement and presentation.
 @MainActor public final class BrowserDocument: NSObject, WKNavigationDelegate {
-    public let web: WKWebView
+    public private(set) var webIfCreated: WKWebView?
+    public var web: WKWebView {
+        if let webIfCreated { return webIfCreated }
+        let view = makeWebView()
+        webIfCreated = view
+        return view
+    }
     public let images = BrowserImageStore()
     public var receive: (([String: Any]) -> Any?)?
     public var onReady: (() -> Void)?
@@ -28,17 +34,20 @@ import WebKit
         self.itemsName = itemsName
         self.globalSearchName = globalSearchName
 
+        super.init()
+        messages.owner = self
+    }
+
+    private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(images, forURLScheme: BrowserImageStore.scheme)
-        web = WKWebView(frame: .zero, configuration: configuration)
-        super.init()
-
-        messages.owner = self
+        let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
         web.appearance = NSAppearance(named: .darkAqua)
         web.underPageBackgroundColor = NSColor(srgbRed: 0.078, green: 0.082, blue: 0.098, alpha: 1)
         web.allowsLinkPreview = false
+        return web
     }
 
     #if DEBUG
@@ -126,8 +135,8 @@ import WebKit
         onLiveReload = nil
         #endif
         retireLoad()
-        web.stopLoading()
-        web.navigationDelegate = nil
+        webIfCreated?.stopLoading()
+        webIfCreated?.navigationDelegate = nil
         messages.owner = nil
         receive = nil
         onReady = nil
