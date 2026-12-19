@@ -26,8 +26,6 @@ import Testing
         }
         #expect(submit(generation, 1, [0, 1]))
         #expect(tab.images.visibleIDs == [tab.collection.entries[0].id])
-        grid.scroll(["gen": generation, "top": 42.0, "anchor": 0, "offset": 1.0])
-        #expect(tab.anchor?.index == 0 && tab.scrollOffset == 42)
         #expect(!submit(generation, 1, [0, 1]))
         #expect(grid.advanceIfUnchanged())
         #expect(!submit(generation, 2, [1]))
@@ -72,12 +70,10 @@ import Testing
             let indices = Array(start..<(start + 32))
             try #require(grid.demand(generation: grid.generation, sequence: step, indices: indices,
                                      visible: 20, width: 180, coverWidth: nil))
-            grid.scroll(["gen": grid.generation, "top": Double(start), "anchor": start, "offset": 0.0])
             for i in indices { grid.images.jpeg(bytes, at: i) }
             #expect(grid.images.count == indices.count)
             #expect(grid.images.bytes == indices.count * bytes.count)
             #expect(tab.images.visibleIDs.count == 20)
-            #expect(tab.anchor?.index == start)
         }
         #expect(grid.ranges == 300 && grid.peakWindow == 32)
     }

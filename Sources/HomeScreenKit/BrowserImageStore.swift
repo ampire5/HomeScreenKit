@@ -4,8 +4,6 @@ import ImageIO
 
 /// A bounded, revision-tagged store for the current thumbnail viewport.
 @MainActor public final class BrowserImageStore {
-    public static let scheme = "home-window"
-
     private struct Blob {
         let revision: Int
         let data: Data
@@ -42,10 +40,6 @@ import ImageIO
         invalidated = true
     }
 
-    public var firstPreview: String? {
-        ranks.filter { slots[$0.key] != nil }.min { $0.value < $1.value }.flatMap { src($0.key) }
-    }
-
     public func reset(_ generation: Int) {
         self.generation = generation
         ranks.removeAll()
@@ -65,19 +59,10 @@ import ImageIO
         if let activeSlot, ranks[activeSlot] == nil { invalidated = true }
     }
 
-    /// Native consumers share the resident bytes without constructing a URL.
+    /// Share the resident bytes and texture revision with the renderer.
     public func residentJPEG(at index: Int) -> (revision: Int, data: Data)? {
         guard let slot = slots[index] else { return nil }
         return (slot.revision, slot.data)
-    }
-    public func src(_ i: Int) -> String? {
-        guard let slot = slots[i] else { return nil }
-        return "\(Self.scheme)://thumb/\(generation)/\(slot.revision)/\(i)"
-    }
-    public func data(for url: URL) -> Data? {
-        guard url.scheme == Self.scheme, url.host == "thumb",
-              let i = Int(url.lastPathComponent), let slot = slots[i], src(i) == url.absoluteString else { return nil }
-        return slot.data
     }
 
     private func remove(_ i: Int) { bytes -= slots.removeValue(forKey: i)?.data.count ?? 0 }

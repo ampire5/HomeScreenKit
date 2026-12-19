@@ -91,29 +91,6 @@ import HomeScreenModel
         return true
     }
 
-    public func snapshot(title: String, place: Int, moved: Bool, retaining: Bool,
-                         anchor: BrowserAnchor?, phase: String, surface: String = "folder") -> [String: Any] {
-        let collection = tab.collection
-        let count = collection.entries.count
-        return [
-            "gen": generation, "title": title, "place": place, "surface": surface,
-            "selectedCount": collection.visibleSelectionCount, "folded": collection.visibleStart > 0,
-            "selection": collection.selection.primaryID.flatMap(collection.index(of:)) ?? -1,
-            "total": count, "folders": surface == "folder" ? collection.containerCount : 0,
-            "phase": phase, "retain": retaining, "changed": moved, "restore": anchor != nil || moved,
-            "anchor": anchor?.target(count: count, index: collection.index(of:)) ?? -1,
-            "offset": anchor?.offset ?? 0
-        ]
-    }
-
-    public func scroll(_ msg: [String: Any]) {
-        guard tab.phase == .visible, msg["gen"] as? Int == generation,
-              let i = msg["anchor"] as? Int, let id = ids[i], tab.collection.index(of: id) == i,
-              let top = msg["top"] as? Double, let y = msg["offset"] as? Double,
-              top.isFinite, y.isFinite else { return }
-        tab.rememberViewport(BrowserAnchor(id: id, offset: y, index: i), offset: top)
-    }
-
     /// Install identities before reporting demand. A memory hit can call back synchronously.
     @discardableResult
     public func demand(generation gen: Int, sequence seq: Int, indices: [Int], visible: Int,

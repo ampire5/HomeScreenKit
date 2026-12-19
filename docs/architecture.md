@@ -119,7 +119,7 @@ The mode starts off for new navigation and sessions. File View tabs retain it in
 BrowserSelection.Bookmark stores the primary ID, selected IDs and range anchor.
 BrowserCollection intersects the bookmark with each incoming prefix. The first
 explicit selection supersedes a pending restore, even if it reselects the same ID.
-Only the host persists a bookmark. Web content receives resident selection flags.
+Only the host persists a bookmark.
 See BrowserSelectionTests.resumeRangeAcrossPartialListingsUnlessUserSelects.
 
 MissionNavigationBar displays the existing ThumbsProgressPanel on demand.
@@ -293,10 +293,8 @@ a released kit tag before app pins change. Keep application-specific persistence
   and B (icons with labels). The host owns persistence, observes changes, updates the
   bar's preferredHeight constraint and handles toolbarStyle context menu coordinates.
   Styling retains the live grid and input handlers. The app owns window actions.
-- BrowserGridPatches accepts resident slot numbers. The host supplies readiness,
-  residency and an asynchronous send with completion. Trim after range changes, schedule on
-  resume and reset when replacing the slot mapping. Old callbacks cannot release
-  a newer batch. BrowserGridPatchesTests exercise the queue without a window.
+- Native hosts own card formatting and pass the visible anchor directly to BrowserTab.
+  Invalidate the native frame on resident image or mark changes.
 - A host handling the grid's folderSection message validates the listing and place, uses the
   visible folder offset for file operations and returns folded in the next snapshot.
   BrowserCollection keeps folded selection recoverable until selection changes. HomeBrowserPilotTests
