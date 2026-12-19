@@ -2,7 +2,7 @@ import AppKit
 import HomeScreenModel
 
 /// A retained title row for hosts that draw a tab strip and reserve their own chrome.
-public final class MissionNavigationBar: NSView {
+public final class MissionNavigationBar: NSVisualEffectView {
     private weak var home: HomeView?
     private let brand = NSTextField(labelWithString: "Loupe")
     private let sidebar = button("sidebar.left", "Toggle Sidebar")
@@ -98,9 +98,11 @@ public final class MissionNavigationBar: NSView {
         super.init(frame: .zero)
         sidebar.setButtonType(.pushOnPushOff)
         sidebar.bezelStyle = .toolbar
-        appearance = NSAppearance(named: .darkAqua)
+        material = .titlebar
+        blendingMode = .withinWindow
+        state = .followsWindowActiveState
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
-        brand.textColor = .white
+        brand.textColor = .labelColor
         addSubview(brand)
         for (i, b) in [sidebar, back, forward, start, open, options, find, up].enumerated() {
             b.tag = i
@@ -195,14 +197,11 @@ public final class MissionNavigationBar: NSView {
         b.isBordered = true
         b.toolTip = label
         b.setAccessibilityLabel(label)
-        b.wantsLayer = true
-        b.layer?.cornerRadius = 8
         return b
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        dirtyRect.intersection(bounds).fill()
+        super.draw(dirtyRect)
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
     }
