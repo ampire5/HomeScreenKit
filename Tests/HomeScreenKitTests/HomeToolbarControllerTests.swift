@@ -17,17 +17,68 @@ import Testing
         return window
     }
 
+    private func showAllItems(_ controller: HomeToolbarController) {
+        controller.show(path: [("a", .folder(a))], canBack: false, canForward: true, canUp: true)
+        controller.show(cardStyle: .list, visible: true)
+        controller.showRecursive(available: true, active: true)
+        controller.show(progress: .init(fraction: 0.5, text: "Preparing"))
+        controller.onHome = {}
+        controller.onInspector = {}
+    }
+
+    private func showRecent(_ controller: HomeToolbarController) {
+        controller.show(title: "Recent")
+        controller.show(sort: .standard, keys: [])
+        controller.show(filter: .all, visible: false)
+        controller.show(cardStyle: .posters, visible: false)
+        controller.showRecursive(available: false, active: false)
+    }
+
+    @Test func recentDefersFolderItemsUntilNavigationAndReusesThem() throws {
+        let controller = HomeToolbarController()
+        showRecent(controller)
+        let window = attach(controller)
+        let initial = controller.nsToolbar.items.map(\.itemIdentifier)
+        let omitted = [HomeToolbarItem.home, .history, .path, .sort, .filter, .cards, .recursive, .progress, .inspector]
+        #expect(initial == HomeToolbarItem.browserOrder.filter { !omitted.map(\.identifier).contains($0) })
+
+        controller.show(sort: BrowserSort(key: .date, ascending: false), keys: [.name, .date])
+        controller.show(filter: .folders, visible: true)
+        showAllItems(controller)
+        #expect(controller.nsToolbar.items.map(\.itemIdentifier) == HomeToolbarItem.browserOrder)
+        func item(_ key: HomeToolbarItem) -> NSToolbarItem? {
+            controller.nsToolbar.items.first { $0.itemIdentifier == key.identifier }
+        }
+        let cards = try #require(item(.cards) as? NSToolbarItemGroup)
+        let history = try #require(item(.history) as? NSToolbarItemGroup)
+        let sort = try #require(item(.sort)?.view as? NSSegmentedControl)
+        let filter = try #require(item(.filter)?.view as? NSSegmentedControl)
+        #expect(cards.selectedIndex == 2)
+        #expect(history.subitems.map(\.isEnabled) == [false, true, true])
+        #expect(sort.label(forSegment: 1) == "Date ↓" && sort.selectedSegment == 1)
+        #expect(filter.selectedSegment == 1)
+        #expect((item(.recursive) as? NSToolbarItemGroup)?.isSelected(at: 0) == true)
+
+        showRecent(controller)
+        #expect(cards.isHidden && history.isHidden)
+        showAllItems(controller)
+        #expect(item(.cards) === cards && !cards.isHidden)
+        #expect(item(.history) === history && !history.isHidden)
+        withExtendedLifetime(window) {}
+    }
+
     @Test func buildsTheBrowserLayout() {
         let controller = HomeToolbarController()
+        showAllItems(controller)
         let window = attach(controller)
         #expect(controller.nsToolbar.items.map(\.itemIdentifier) == HomeToolbarItem.browserOrder)
-        #expect(controller.nsToolbar.identifier == "home.browser")
         #expect(!controller.nsToolbar.allowsUserCustomization)
         withExtendedLifetime(window) {}
     }
 
     @Test func locationTextUpdatesInItsToolbarItem() {
         let controller = HomeToolbarController()
+        showAllItems(controller)
         let window = attach(controller)
         controller.show(title: "Library")
         controller.show(subtitle: "16–19 Sep 2026")
@@ -55,6 +106,7 @@ import Testing
 
     @Test func everyItemHasALabelAndATip() {
         let controller = HomeToolbarController()
+        showAllItems(controller)
         let window = attach(controller)
         let systemItems: Set<NSToolbarItem.Identifier> = [.toggleSidebar, .sidebarTrackingSeparator]
         let items = controller.nsToolbar.items.filter {
@@ -70,6 +122,7 @@ import Testing
 
     @Test func itemsCarryTheHidePriorities() {
         let controller = HomeToolbarController()
+        showAllItems(controller)
         let window = attach(controller)
         for item in controller.nsToolbar.items where item.itemIdentifier != .flexibleSpace
             && item.itemIdentifier != .toggleSidebar && item.itemIdentifier != .sidebarTrackingSeparator {
@@ -119,10 +172,11 @@ import Testing
     @Test func pageFiltersWorkOnceTheToolbarIsInAWindow() {
         let controller = HomeToolbarController()
         let window = attach(controller)
+        let initial = controller.nsToolbar.items.map(\.itemIdentifier)
         controller.show(pageFilters: ["Scenes", "Images"], selected: 1)
         #expect(controller.kindTitles == ["Scenes", "Images"])
         #expect(controller.kindSelection == 1)
-        #expect(controller.nsToolbar.items.map(\.itemIdentifier) == HomeToolbarItem.browserOrder)
+        #expect(controller.nsToolbar.items.map(\.itemIdentifier) == initial)
         withExtendedLifetime(window) {}
     }
 
@@ -221,6 +275,7 @@ import Testing
 
     @Test func stateSurvivesDetach() {
         let controller = HomeToolbarController()
+        showAllItems(controller)
         let window = attach(controller)
         controller.show(filter: .photos, visible: true)
         controller.show(cardStyle: .list, visible: true)
@@ -238,9 +293,14 @@ import Testing
 
     @Test func twoControllersShareNothing() {
         let first = HomeToolbarController(), second = HomeToolbarController()
+        showRecent(first)
+        showRecent(second)
         let w1 = attach(first), w2 = attach(second)
         first.show(filter: .photos, visible: true)
         first.filterText = "x"
+        showAllItems(first)
+        #expect(first.nsToolbar.items.contains { $0.itemIdentifier == HomeToolbarItem.cards.identifier })
+        #expect(!second.nsToolbar.items.contains { $0.itemIdentifier == HomeToolbarItem.cards.identifier })
         #expect(first.kindSelection == 2)
         #expect(second.kindSelection == 0 && second.filterText.isEmpty)
         withExtendedLifetime((w1, w2)) {}

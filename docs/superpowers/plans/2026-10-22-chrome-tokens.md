@@ -16,7 +16,6 @@
 - Кит: корень кита, ветка `chrome-tokens` (от `main`, спецификация уже там). Тесты: `swift test [--filter X]`.
 - Loupe: работа и тесты в чекаут LTS (lts/macos26), ветка `chrome-tokens-lts` (создать от `filmstrip-lts`, Task 4), киты в `swift package edit`. Тесты только `scripts/test.sh [--filter X]` (успех: `✔ Loupe core: N tests, all passed`; `cubeBuildTime` может падать под нагрузкой — перезапустить отдельно); сборка `scripts/make-app.sh`. Каждый коммит Loupe потом cherry-pick'ом в чекаут main, ветка `chrome-tokens` (от `main`).
 - Не коммитить `Package.resolved`, `Packages/`, `release.yaml`; мешают `git switch` — `git stash push -- Package.resolved`.
-- Коммиты: `git -c user.name="Vladimir Selin" -c user.email=418805+ampire5@users.noreply.github.com commit`, трейлеры `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` и `Claude-Session: https://claude.ai/code/session_01UHEgCsxN5juXdhYFYdkB1N`.
 - Проекты публичные: никаких личных путей, имён папок и файлов пользователя в коде, тестах, коммитах.
 - Главный поток не блокируется; пересчёт цветов — только в `viewDidChangeEffectiveAppearance` / `updateLayer`.
 - Значения токенов — ровно из спецификации (разделы 1–2): радиусы `cell 3`, `control 6`, `card 10`, `panel 14`, `capsule(h) = h/2`; кольцо `width 2.5`, `gap 2`; отступы `2 4 6 8 12 16 20`; `Motion.show 0.15`, `hide 0.25`, `select 0.2`; `overMedia`: тинт srgb(22,24,29) α 0.62 / 0.55, ободок белый 0.14, разделитель 0.18, текст 0.92 / 0.7 / 0.5, нажатие 0.2, наведение 0.1, затемнение чёрный 0.45, тень чёрный 0.55.

@@ -20,6 +20,20 @@ import AppKit
 
     /// What `info(for:)` gives by source id, what `sidebar()` gives, the page filters chosen, the sources listed.
     var infos: [String: HomeSourceInfo] = [:]
+    var preparedSourceID: String?
+    private(set) var preparedBrowser: HomeBrowserView?
+    private(set) var sidebarRequests = 0
+
+    func initialToolbarSource(for browser: HomeBrowserView) -> String? {
+        if preparedSourceID != nil { preparedBrowser = browser }
+        return preparedSourceID
+    }
+
+    func takePreparedBrowser() -> HomeBrowserView? {
+        defer { preparedBrowser = nil }
+        return preparedBrowser
+    }
+
     var sidebarSections: [HomeSidebarSection] = []
     private(set) var pageFiltersChosen: [(Int, String)] = []
     private(set) var listedSources: [String] = []
@@ -66,7 +80,7 @@ import AppKit
     func moved(from old: BrowserLocation?, to new: BrowserLocation) { moves.append((old, new)) }
 
     func info(for source: String) -> HomeSourceInfo { infos[source] ?? HomeSourceInfo(title: source) }
-    func sidebar() async -> [HomeSidebarSection] { sidebarSections }
+    func sidebar() async -> [HomeSidebarSection] { sidebarRequests += 1; return sidebarSections }
     func pageFilterChosen(_ index: Int, in source: String) { pageFiltersChosen.append((index, source)) }
 
     private func list(_ folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {

@@ -111,7 +111,7 @@ public final class HomeView: NSView {
         set { sidebarView.onOpenFolder = newValue }
     }
     /// The toolbar's house: the app shows its start page.
-    public var onHome: (() -> Void)?
+    public var onHome: (() -> Void)? { didSet { browser.toolbar.onHome = onHome } }
     /// A file dropped on Home. Nil leaves drops to what is under it (Home registers only while it has a handler).
     public var onDrop: ((URL) -> Void)? {
         didSet {
@@ -227,10 +227,11 @@ public final class HomeView: NSView {
     private func applySidebarWidth() {
         let split = splitController.splitView
         guard !sidebarItem.isCollapsed, split.bounds.width > 0 else { return }
-        sidebarItem.maximumThickness = widestSidebar
+        let maximum = widestSidebar
+        if sidebarItem.maximumThickness != maximum { sidebarItem.maximumThickness = maximum }
         guard wantsSidebarWidth, triedAtWidth != split.bounds.width else { return }
-        let target = min(sidebarWidth, widestSidebar)
-        split.setPosition(target, ofDividerAt: 0)
+        let target = min(sidebarWidth, maximum)
+        if abs(sidebarPaneWidth - target) >= 1 { split.setPosition(target, ofDividerAt: 0) }
         // Put on a split not yet at its size (Home shown in a window still being laid out), the divider stops at the
         // sidebar's minimum: tried again when the split's width changes.
         wantsSidebarWidth = abs(sidebarPaneWidth - target) >= 1
@@ -424,22 +425,36 @@ public final class HomeView: NSView {
     private var collapseObservation: NSKeyValueObservation?
 
     private weak var source: HomeSource?
+    private var startsSidebarOnAttachment = false
     private var sidebarReload: Task<Void, Never>?
     private var chosenSidebarRoot: SidebarTree.Root?
     /// Extends the browser's edge under native window chrome without covering
     /// the interactive content. Older systems retain the ordinary browser view.
     public convenience init(source: HomeSource, extendsBrowserBackground: Bool = false, tabStripHeight: CGFloat = 0,
-                            collection: BrowserCollection = BrowserCollection(), sidebarNavigation: SidebarNavigation = SidebarNavigation()) {
+                            collection: BrowserCollection? = nil, sidebarNavigation: SidebarNavigation? = nil) {
+        let prepared = collection == nil && sidebarNavigation == nil ? source.takePreparedBrowser() : nil
+        let tab = prepared?.tab ?? BrowserTab(collection: collection ?? BrowserCollection(), sidebar: sidebarNavigation ?? SidebarNavigation())
         self.init(source: source, extendsBrowserBackground: extendsBrowserBackground, tabStripHeight: tabStripHeight,
-                  tab: BrowserTab(collection: collection, sidebar: sidebarNavigation))
+                  tab: tab, preparedBrowser: prepared)
     }
 
-    public init(source: HomeSource, extendsBrowserBackground: Bool = false, tabStripHeight: CGFloat = 0, tab: BrowserTab) {
+    public convenience init(source: HomeSource, extendsBrowserBackground: Bool = false, tabStripHeight: CGFloat = 0, tab: BrowserTab) {
+        self.init(source: source, extendsBrowserBackground: extendsBrowserBackground, tabStripHeight: tabStripHeight,
+                  tab: tab, preparedBrowser: nil)
+    }
+
+    private init(source: HomeSource, extendsBrowserBackground: Bool, tabStripHeight: CGFloat, tab: BrowserTab, preparedBrowser: HomeBrowserView?) {
         let sidebarNavigation = tab.sidebar
         self.sidebarNavigation = sidebarNavigation
         self.tabStripHeight = tabStripHeight
         self.source = source
-        browser = HomeBrowserView(source: source, tab: tab)
+        let prepared = preparedBrowser
+        if let prepared, prepared.source === source, prepared.superview == nil, prepared.tab === tab {
+            browser = prepared
+            startsSidebarOnAttachment = true
+        } else {
+            browser = HomeBrowserView(source: source, tab: tab)
+        }
         let sidebarController = NSViewController()
         // The native split must extend beneath the titlebar, even when the host inserts
         // a tab strip. Inset the panes themselves so the system backdrop stays at the window edge.
@@ -496,7 +511,6 @@ public final class HomeView: NSView {
                 self.onSidebarToggle?()
             }
         }
-        browser.toolbar.onHome = { [weak self] in self?.onHome?() }
         browser.onMoved = { [weak self] location in self?.moved(to: location) }
         browser.onListingComplete = { [weak self] location, entries in self?.listingComplete(location, entries: entries) }
         sidebarView.onChooseRoot = { [weak self] root in self?.chosenSidebarRoot = root }
@@ -550,7 +564,12 @@ public final class HomeView: NSView {
         sidebarView.onMoveFavorite = { [weak self] folder, other in self?.movePilotFavorite(folder, before: other) }
         sidebarView.onEndKeys = { [weak self] in self?.browser.takeFocus() }
         sidebarView.onClickKeys = { [weak self] in self?.browser.takeFocus() }
-        reloadSidebar()
+        if !startsSidebarOnAttachment { reloadSidebar() }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if startsSidebarOnAttachment, window != nil { reloadSidebar() }
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -561,6 +580,7 @@ public final class HomeView: NSView {
 
     /// The sidebar's sections again (a volume came or went, a pin): what was opened stays.
     public func reloadSidebar() {
+        startsSidebarOnAttachment = false
         sidebarReload?.cancel()
         sidebarReload = Task { @MainActor [weak self] in
             guard let sections = await self?.source?.sidebar(), !Task.isCancelled, let self else { return }

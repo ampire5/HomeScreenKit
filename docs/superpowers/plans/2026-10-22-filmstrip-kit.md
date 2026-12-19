@@ -19,8 +19,6 @@
 - Тесты кита: `swift test [--filter X]`. Тесты Loupe: `scripts/test.sh [--filter X]` — успех: строка `✔ Loupe core: N tests, all passed`. Известные нестабильные под нагрузкой: `cubeBuildTime` (Loupe), отдельно проходят.
 - `FilmstripModel` не импортирует AppKit.
 - Константы раскладки переезжают без изменений: `narrowAspect 0.5625`, `gapRatio 0.028`, `radiusRatio 0.045`, `currentPaddingRatio 0.12`, `fadeRatio 0.85`, `unknownCurrentAspect 1.5`; движения: `lockDistance 4.0`, `restDelay 0.15`, `rubberBand 0.3`.
-- Коммиты заканчиваются трейлерами:
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` и `Claude-Session: https://claude.ai/code/session_01UHEgCsxN5juXdhYFYdkB1N`.
 - Тексты (английские, как в Loupe): предупреждение `loupe.conf:N: 'strip-window=bar' is now 'strip-window=beside'`; тост `In full screen the strip is always over the photo`; подсказки `Keep the strip beside the photo (⇧T)`, `Let the strip float over the photo (⇧T)`, `Pin the strip (T)`, `Unpin the strip (T)`, `Hide the strip (T)`, `Show the strip (T)`.
 - Размеры: капсула — 6 pt над верхним краем ленты у правого конца, ячейка кнопки 28 × 24, символ 16 pt; шеврон возврата — 18 × 9 pt по центру, 6 pt от нижнего края, зона показа — 24 pt от нижнего края окна.
 
