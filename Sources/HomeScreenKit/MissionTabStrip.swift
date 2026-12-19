@@ -748,6 +748,7 @@ import HomeScreenModel
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        raster.contentsGravity = symbol == "folder" ? .resizeAspect : .resizeAspectFill
         raster.contents = picture
         CATransaction.commit()
         icon.isHidden = picture != nil
