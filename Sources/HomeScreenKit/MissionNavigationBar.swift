@@ -187,20 +187,20 @@ public final class MissionNavigationBar: NSVisualEffectView {
 
     public func updateSidebar(_ sidebarVisible: Bool) {
         sidebar.setAccessibilityValue(sidebarVisible ? 1 : 0)
-        sidebar.selected = sidebarVisible
+        sidebar.state = sidebarVisible ? .on : .off
     }
 
-    private static func button(_ symbol: String, _ label: String) -> MissionChromeButton {
+    private static func button(_ symbol: String, _ label: String) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) ?? NSImage()
-        let b = MissionChromeButton(frame: .zero)
+        let b = NSButton(frame: .zero)
         b.image = image
         b.imagePosition = .imageOnly
         b.imageScaling = .scaleNone
-        b.setButtonType(.momentaryChange)
-        b.isBordered = false
-        b.contentTintColor = .labelColor
-        b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: b, userInfo: nil))
+        b.setButtonType(symbol == "sidebar.left" ? .pushOnPushOff : .momentaryPushIn)
+        b.bezelStyle = .glass
+        b.isBordered = true
+        b.controlSize = .regular
         b.toolTip = label
         b.setAccessibilityLabel(label)
         return b
@@ -468,24 +468,5 @@ extension MissionNavigationBar: NSSearchFieldDelegate {
         updateFilterText()
         dismissFilter()
         return true
-    }
-}
-
-/// A command button hosted outside NSToolbar. Keep the same neutral symbol treatment
-/// and show the interaction background only when it conveys state.
-private final class MissionChromeButton: NSButton {
-    var selected = false { didSet { needsDisplay = true } }
-    private var hovered = false { didSet { needsDisplay = true } }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        if isEnabled && (selected || hovered || isHighlighted) {
-            let opacity: CGFloat = isHighlighted ? 0.16 : (selected ? 0.12 : 0.07)
-            NSColor.labelColor.withAlphaComponent(opacity).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
-        }
-        super.draw(dirtyRect)
     }
 }

@@ -36,7 +36,7 @@ import HomeScreenModel
         #expect(!ancestor.isHidden)
     }
 
-    @Test func commandButtonsUseNeutralSymbolsWithoutPermanentBorders() throws {
+    @Test func commandButtonsUseNativeGlassAndReflectSidebarState() throws {
         let bar = MissionNavigationBar()
         bar.frame = NSRect(x: 0, y: 0, width: 1200, height: 48)
         bar.update(history: BrowserHistory(start: .places), sidebarVisible: false, crumbs: [], filter: "")
@@ -44,10 +44,10 @@ import HomeScreenModel
         let back = try #require(buttons.first { $0.toolTip == "Back" })
         let sidebar = try #require(buttons.first { $0.toolTip == "Toggle Sidebar" })
         #expect(!back.isEnabled)
-        #expect(buttons.allSatisfy { !$0.isBordered && $0.contentTintColor == .labelColor })
+        #expect(buttons.allSatisfy { $0.isBordered && $0.bezelStyle == .glass })
         bar.updateSidebar(true)
-        #expect(sidebar.contentTintColor == .labelColor)
+        #expect(sidebar.state == .on)
         bar.updateSidebar(false)
-        #expect(sidebar.contentTintColor == .labelColor)
+        #expect(sidebar.state == .off)
     }
 }
