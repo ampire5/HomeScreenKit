@@ -58,7 +58,12 @@ import Testing
         let bar = MissionNavigationBar()
         let folder = BrowserLocation.folder(url("/Photos"))
         bar.update(history: BrowserHistory(start: .places), sidebarVisible: false, crumbs: [], filter: "")
-        #expect(bar.optionsMenu().items.map(\.title) == ["Settings…"])
+        #expect(bar.optionsMenu().items.isEmpty)
+        var settingsOpenCount = 0
+        bar.onSettings = { settingsOpenCount += 1 }
+        let settings = bar.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Settings…" }
+        settings?.performClick(nil)
+        #expect(settingsOpenCount == 1)
         bar.update(history: BrowserHistory(start: folder), sidebarVisible: true, crumbs: [], filter: "")
         #expect(!bar.optionsMenu().items.contains { $0.tag == -1 })
         bar.supportsRecursion = true

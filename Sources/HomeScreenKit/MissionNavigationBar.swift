@@ -12,6 +12,7 @@ public final class MissionNavigationBar: NSVisualEffectView {
     private let start = button("house", "Start")
     private let open = button("folder.badge.plus", "Open Folder…")
     private let options = button("slider.horizontal.3", "View Options")
+    private let settings = button("gearshape", "Settings…")
     private let find = button("magnifyingglass", "Filter by Name (⌘F)")
     private let field = NSSearchField()
     private var trail: [NSButton] = []
@@ -37,15 +38,15 @@ public final class MissionNavigationBar: NSVisualEffectView {
     private func updateButtonCaptions(_ show: Bool) {
         guard show != showsButtonCaptions else { return }
         showsButtonCaptions = show
-        let configuration = NSImage.SymbolConfiguration(pointSize: 21, weight: .medium)
+        let configuration = NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
         let buttons = [(sidebar, "Sidebar"), (back, "Back"), (forward, "Forward"), (up, "Up"),
-                       (start, "Start"), (open, "Open"), (find, "Filter"), (options, "Options")]
+                       (start, "Start"), (open, "Open"), (find, "Filter"), (options, "Options"), (settings, "Settings")]
         if compactButtonImages.isEmpty { compactButtonImages = buttons.map { $0.0.image } }
         for (index, entry) in buttons.enumerated() {
             let (button, caption) = entry
             button.title = show ? caption : ""
             button.imagePosition = show ? .imageAbove : .imageOnly
-            button.font = .systemFont(ofSize: 11, weight: .medium)
+            button.font = .systemFont(ofSize: 11)
             let image = compactButtonImages[index]
             button.image = show ? (image?.withSymbolConfiguration(configuration) ?? image) : image
         }
@@ -104,7 +105,7 @@ public final class MissionNavigationBar: NSVisualEffectView {
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
         brand.textColor = .labelColor
         addSubview(brand)
-        for (i, b) in [sidebar, back, forward, start, open, options, find, up].enumerated() {
+        for (i, b) in [sidebar, back, forward, start, open, options, find, up, settings].enumerated() {
             b.tag = i
             b.target = self
             b.action = #selector(performCommand(_:))
@@ -192,7 +193,9 @@ public final class MissionNavigationBar: NSVisualEffectView {
     }
 
     private static func button(_ symbol: String, _ label: String) -> NSButton {
-        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label) ?? NSImage(), target: nil, action: nil)
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) ?? NSImage()
+        let b = NSButton(image: image, target: nil, action: nil)
         b.bezelStyle = .toolbar
         b.isBordered = true
         b.toolTip = label
@@ -229,8 +232,8 @@ public final class MissionNavigationBar: NSVisualEffectView {
             left += size + 4
         }
         var right = w - (narrow ? 6 : 16)
-        for b in [options, open, start, find] {
-            b.isHidden = (b === find && !allowsNameFilter) || (!showsGridControls && (b === find || b === options)) || (b === open && w < 450) || (b === start && w < 365)
+        for b in [settings, options, open, start, find] {
+            b.isHidden = (b === find && !allowsNameFilter) || (!showsGridControls && b === find) || (b === options && (!showsGridControls || !hasViewOptions)) || (b === open && w < 450) || (b === start && w < 365)
             if b.isHidden { continue }
             right -= size
             b.frame = NSRect(x: right, y: controlY, width: size, height: controlHeight)
@@ -327,6 +330,7 @@ public final class MissionNavigationBar: NSVisualEffectView {
         case 3: onStart?()
         case 4: if let onCommand { onCommand(.chooseFolder) } else { home?.onOpenFolderFromSidebar?() }
         case 5: showOptions(sender)
+        case 8: onSettings?()
         case 7: if let onCommand { onCommand(.up) } else { browser?.goUp() }
         default:
             if filtering && field.stringValue.isEmpty {
@@ -338,6 +342,15 @@ public final class MissionNavigationBar: NSVisualEffectView {
     }
     private func showOptions(_ button: NSButton) {
         optionsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
+    }
+
+    private var hasViewOptions: Bool {
+        let toolbar = browser?.toolbar
+        let nested = browser?.includesSubfolders ?? recursive
+        return (toolbar?.isFilterVisible ?? (folder && !nested))
+            || (folder && (browser?.canIncludeSubfolders ?? supportsRecursion))
+            || canShowProgressPopover
+            || (browser.map { !$0.pilotActive } ?? false)
     }
 
     func optionsMenu() -> NSMenu {
@@ -367,8 +380,6 @@ public final class MissionNavigationBar: NSVisualEffectView {
             }
             add("Inspector", -3, checked: home?.isInspectorVisible == true)
         }
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        add("Settings…", -4)
         return menu
     }
     @objc private func option(_ item: NSMenuItem) {
@@ -379,7 +390,6 @@ public final class MissionNavigationBar: NSVisualEffectView {
         }
         if let onCommand {
             if item.tag == -1 { onCommand(.recursive) }
-            else if item.tag == -4 { onSettings?() }
             else if BrowserKindFilter.allCases.indices.contains(item.tag) {
                 onCommand(.kind(BrowserKindFilter.allCases[item.tag]))
             }
@@ -388,7 +398,6 @@ public final class MissionNavigationBar: NSVisualEffectView {
         switch item.tag {
         case -1: browser?.toolbar.onRecursive?()
         case -3: home?.isInspectorVisible.toggle()
-        case -4: onSettings?()
         case 100...: browser?.toolbar.clickSort(item.tag - 100)
         default: browser?.toolbar.clickKind(item.tag)
         }
