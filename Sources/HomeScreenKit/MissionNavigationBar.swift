@@ -97,8 +97,6 @@ public final class MissionNavigationBar: NSVisualEffectView {
     public init(home: HomeView? = nil) {
         self.home = home
         super.init(frame: .zero)
-        sidebar.setButtonType(.pushOnPushOff)
-        sidebar.bezelStyle = .toolbar
         material = .titlebar
         blendingMode = .withinWindow
         state = .followsWindowActiveState
@@ -189,15 +187,20 @@ public final class MissionNavigationBar: NSVisualEffectView {
 
     public func updateSidebar(_ sidebarVisible: Bool) {
         sidebar.setAccessibilityValue(sidebarVisible ? 1 : 0)
-        sidebar.state = sidebarVisible ? .on : .off
+        sidebar.selected = sidebarVisible
     }
 
-    private static func button(_ symbol: String, _ label: String) -> NSButton {
+    private static func button(_ symbol: String, _ label: String) -> MissionChromeButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) ?? NSImage()
-        let b = NSButton(image: image, target: nil, action: nil)
-        b.bezelStyle = .toolbar
-        b.isBordered = true
+        let b = MissionChromeButton(frame: .zero)
+        b.image = image
+        b.imagePosition = .imageOnly
+        b.imageScaling = .scaleNone
+        b.setButtonType(.momentaryChange)
+        b.isBordered = false
+        b.contentTintColor = .labelColor
+        b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: b, userInfo: nil))
         b.toolTip = label
         b.setAccessibilityLabel(label)
         return b
@@ -251,15 +254,18 @@ public final class MissionNavigationBar: NSVisualEffectView {
         let separatorWidth: CGFloat = 18
         var widths = [CGFloat](repeating: 0, count: path.count)
         for i in path.indices.reversed() {
-            let ideal = min(210, ceil(trail[i].intrinsicContentSize.width) + 10)
-            guard available >= 54 else { break }
-            widths[i] = min(ideal + (separators[i].isEnabled ? separatorWidth : 0), available)
+            let titleWidth = (trail[i].title as NSString).size(withAttributes: [.font: trail[i].font ?? NSFont.systemFont(ofSize: 14)]).width
+            let ideal = max(ceil(titleWidth) + 10, trail[i].intrinsicContentSize.width)
+            let separator = separators[i].isEnabled ? separatorWidth : 0
+            // Keep the current location first, then fit its ancestors using their natural widths.
+            guard available >= min(54, ideal + separator) || i == path.count - 1 else { break }
+            widths[i] = min(ideal + separator, available)
             available -= widths[i]
         }
         left += 6
         for i in path.indices {
             let separator = separators[i]
-            separator.isHidden = !separator.isEnabled || widths[i] == 0
+            separator.isHidden = !separator.isEnabled || widths[i] <= separatorWidth
             if !separator.isHidden {
                 separator.frame = NSRect(x: left, y: 8 + centerOffset, width: separatorWidth, height: 32)
                 left += separatorWidth
@@ -462,5 +468,24 @@ extension MissionNavigationBar: NSSearchFieldDelegate {
         updateFilterText()
         dismissFilter()
         return true
+    }
+}
+
+/// A command button hosted outside NSToolbar. Keep the same neutral symbol treatment
+/// and show the interaction background only when it conveys state.
+private final class MissionChromeButton: NSButton {
+    var selected = false { didSet { needsDisplay = true } }
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isEnabled && (selected || hovered || isHighlighted) {
+            let opacity: CGFloat = isHighlighted ? 0.16 : (selected ? 0.12 : 0.07)
+            NSColor.labelColor.withAlphaComponent(opacity).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+        }
+        super.draw(dirtyRect)
     }
 }
