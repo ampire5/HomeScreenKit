@@ -262,8 +262,11 @@ MissionTitleTests in Loupe exercises both tab and sidebar grip sizes.
 
 MissionTabStrip lays artwork across the full chip, with a bottom gradient for
 the title and separate corner buttons. Card height ranges from 64 to 168 points.
-The strip reserves another 18 points for margins and the resize grip. Hosts
-can use cardSize(stripHeight:) when preparing previews.
+The strip reserves another 18 points for margins and the resize grip. Its
+2.42:1 card proportions match the folder mosaic, and widths depend on strip
+height and available space only. A portrait viewer uses a narrow artwork area
+and the side of the card for its caption. Hosts can use cardSize(stripHeight:)
+when preparing previews.
 MissionTabStrip preserves manual scrolling on a background update. AppKit
 periodic drag updates scroll the strip near its edges while dragging. A valid
 drop uses the same pinned boundary for the marker and the final insertion.

@@ -28,7 +28,7 @@ import HomeScreenModel
     }
     public static func cardSize(stripHeight: CGFloat) -> CGSize {
         let h = clamped(stripHeight) - 18
-        return CGSize(width: min(324, max(191, (130 + 1.12 * h).rounded())), height: h)
+        return CGSize(width: (2.42 * h).rounded(), height: h)
     }
     public static var height: CGFloat {
         let saved = UserDefaults.standard.integer(forKey: key)
@@ -661,9 +661,10 @@ import HomeScreenModel
         close.frame = NSRect(x: bounds.width - side - 7, y: y, width: side, height: side)
         pin.layer?.cornerRadius = side / 2
         close.layer?.cornerRadius = side / 2
-        let width = max(1, bounds.width - 26)
+        let captionX = artwork.captionX
+        let width = max(1, bounds.width - captionX - 13)
         subtitle.isHidden = compact || subtitle.stringValue.isEmpty
-        subtitle.frame = NSRect(x: 13, y: 8, width: width, height: 15)
+        subtitle.frame = NSRect(x: captionX, y: 8, width: width, height: 15)
         let bottom: CGFloat = compact ? 6 : (subtitle.isHidden ? 9 : 25)
         let lines = compact ? 1 : 2
         let font = NSFont.systemFont(ofSize: compact ? 13 : 14, weight: .semibold)
@@ -671,7 +672,7 @@ import HomeScreenModel
         if title.maximumNumberOfLines != lines { title.maximumNumberOfLines = lines }
         title.lineBreakMode = compact ? .byTruncatingTail : .byWordWrapping
         let used = ceil(title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 38)).height ?? 18)
-        title.frame = NSRect(x: 13, y: bottom, width: width, height: min(y - bottom, max(18, used)))
+        title.frame = NSRect(x: captionX, y: bottom, width: width, height: min(y - bottom, max(18, used)))
     }
 
     private var hover: NSTrackingArea?
@@ -703,6 +704,7 @@ import HomeScreenModel
             picture = tab.picture
             symbol = tab.symbol
             artwork.update(picture: tab.picture, symbol: tab.symbol)
+            needsLayout = true
         }
         if chipState?.selected != tab.isSelected || chipState?.pinned != tab.isPinned || chipState?.canClose != canClose {
             needsLayout = true
@@ -730,16 +732,32 @@ import HomeScreenModel
     private let icon = NSImageView(frame: .zero)
     private let raster = CALayer()
     private let shade = CAGradientLayer()
+    private var picture: CGImage?
+    private var symbol = ""
+
+    private var pictureWidth: CGFloat {
+        guard let picture, symbol != "folder" else { return bounds.width }
+        let aspect = CGFloat(picture.width) / CGFloat(picture.height)
+        return min(bounds.width, bounds.height * aspect / 0.85)
+    }
+
+    var captionX: CGFloat {
+        // Keep enough text width to move the caption into the empty side of a portrait.
+        let remaining = bounds.width - pictureWidth
+        return remaining >= 96 ? pictureWidth + 9 : 13
+    }
 
     func update(picture: CGImage?, symbol: String) {
+        self.picture = picture
+        self.symbol = symbol
         if raster.superlayer == nil {
             layer?.backgroundColor = MissionTabStrip.ink(37, 49, 64).cgColor
             raster.contentsGravity = .resizeAspectFill
             layer?.addSublayer(raster)
             shade.startPoint = CGPoint(x: 0.5, y: 1)
             shade.endPoint = CGPoint(x: 0.5, y: 0)
-            shade.locations = [0, 0.42, 0.72, 1]
-            shade.colors = [0.04, 0.18, 0.69, 0.96].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
+            shade.locations = [0, 0.48, 0.8, 1]
+            shade.colors = [0, 0.02, 0.5, 0.88].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
             layer?.addSublayer(shade)
             icon.imageScaling = .scaleNone
             icon.contentTintColor = MissionTabStrip.ink(139, 190, 248)
@@ -748,9 +766,10 @@ import HomeScreenModel
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        raster.contentsGravity = symbol == "folder" ? .resizeAspect : .resizeAspectFill
+        raster.contentsGravity = .resizeAspectFill
         raster.contents = picture
         CATransaction.commit()
+        needsLayout = true
         icon.isHidden = picture != nil
         icon.image = picture == nil ? NSImage(systemSymbolName: symbol, accessibilityDescription: nil) : nil
     }
@@ -759,7 +778,9 @@ import HomeScreenModel
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        raster.frame = bounds
+        // Portraits and near-square images keep a modest vertical crop. A narrow
+        // artwork area leaves the remaining card for the caption.
+        raster.frame = NSRect(x: 0, y: 0, width: pictureWidth, height: bounds.height)
         shade.frame = bounds
         CATransaction.commit()
         icon.frame = NSRect(x: bounds.midX - 11, y: bounds.height - 31, width: 22, height: 22)

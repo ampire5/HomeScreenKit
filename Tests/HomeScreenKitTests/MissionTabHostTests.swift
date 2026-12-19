@@ -82,6 +82,43 @@ import Testing
         #expect(first.actions.isEmpty)
     }
 
+    @Test func artworkFillsFolderCardsAndKeepsPortraitsVerticallyReadable() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let host = Host()
+        func sample(_ width: Int, _ height: Int) throws -> CGImage {
+            let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(bitmap.makeImage())
+        }
+        host.tabs[0] = .init(id: 10, title: "Folder", subtitle: "", symbol: "folder",
+            picture: try sample(484, 200), isSelected: true, isPinned: false)
+        host.tabs[1] = .init(id: 20, title: "Portrait", subtitle: "A long name", symbol: "photo",
+            picture: try sample(100, 200), isSelected: false, isPinned: false)
+        strip.refresh(host: host)
+        let folder = try #require(buttons(strip).first { $0.toolTip == "Folder" }?.superview)
+        let photo = try #require(buttons(strip).first { $0.toolTip == "Portrait\nA long name" }?.superview)
+        for height: CGFloat in [64, 100, 168] {
+            strip.frame.size = CGSize(width: 1400, height: height + 18)
+            strip.layoutSubtreeIfNeeded()
+            let folderArt = try #require(folder.subviews.first)
+            let photoArt = try #require(photo.subviews.first)
+            let folderRaster = try #require(folderArt.layer?.sublayers?.first(where: { $0.contents != nil }))
+            let photoRaster = try #require(photoArt.layer?.sublayers?.first(where: { $0.contents != nil }))
+            #expect(folderRaster.frame == folder.bounds)
+            #expect(abs(folder.bounds.width / folder.bounds.height - 2.42) < 0.01)
+            #expect(photoRaster.frame.height == photo.bounds.height)
+            #expect(photoRaster.frame.width / photo.bounds.height <= 0.5 / 0.85)
+            for field in photo.subviews.compactMap({ $0 as? NSTextField }) where !field.isHidden {
+                #expect(photo.bounds.contains(field.frame))
+                for control in buttons(photo) where control.toolTip == "Pin Tab" || control.toolTip == "Close Tab" {
+                    #expect(!field.frame.intersects(control.frame))
+                }
+            }
+        }
+    }
+
     @Test func fullBleedTabsAtAllHeights() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
