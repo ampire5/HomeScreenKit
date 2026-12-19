@@ -96,6 +96,8 @@ public final class MissionNavigationBar: NSView {
     public init(home: HomeView? = nil) {
         self.home = home
         super.init(frame: .zero)
+        sidebar.setButtonType(.pushOnPushOff)
+        sidebar.bezelStyle = .toolbar
         appearance = NSAppearance(named: .darkAqua)
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
         brand.textColor = .white
@@ -184,14 +186,13 @@ public final class MissionNavigationBar: NSView {
 
     public func updateSidebar(_ sidebarVisible: Bool) {
         sidebar.setAccessibilityValue(sidebarVisible ? 1 : 0)
-        sidebar.contentTintColor = sidebarVisible ? .systemBlue : .labelColor
-        sidebar.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(sidebarVisible ? 0.13 : 0).cgColor
+        sidebar.state = sidebarVisible ? .on : .off
     }
 
     private static func button(_ symbol: String, _ label: String) -> NSButton {
         let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label) ?? NSImage(), target: nil, action: nil)
-        b.contentTintColor = .labelColor
-        b.isBordered = false
+        b.bezelStyle = .toolbar
+        b.isBordered = true
         b.toolTip = label
         b.setAccessibilityLabel(label)
         b.wantsLayer = true
@@ -200,9 +201,9 @@ public final class MissionNavigationBar: NSView {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed: 34/255, green: 35/255, blue: 40/255, alpha: 1).setFill()
+        NSColor.windowBackgroundColor.setFill()
         dirtyRect.intersection(bounds).fill()
-        NSColor.white.withAlphaComponent(0.07).setFill()
+        NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
     }
 
@@ -292,8 +293,15 @@ public final class MissionNavigationBar: NSView {
         siblings = nil
     }
 
+    public func showCurrentSiblings(from sender: NSButton) {
+        showSiblings(at: path.count - 1, from: sender)
+    }
+
     @objc private func showSiblings(_ sender: NSButton) {
-        let i = sender.tag
+        showSiblings(at: sender.tag, from: sender)
+    }
+
+    private func showSiblings(at i: Int, from sender: NSButton) {
         guard i > 0, path.indices.contains(i), let siblingFolders else { return }
         cancelSiblingMenu()
         let parent = path[i - 1].1

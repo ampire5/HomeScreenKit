@@ -48,6 +48,10 @@ It runs the real grid and sidebar twice without a start page or HomeView.
 
 Each load rotates the main-frame message handler and checks the active navigation.
 BrowserDocument owns the local page and stops callbacks from previous loads.
+Accessing web or loading the page creates the WKWebView on demand. Use
+webIfCreated for passive checks and teardown. The image store and keyboard
+ownership checks work before any view exists. BrowserDocumentLifetimeTests
+cover both native-only use and reuse of the first web view.
 BrowserGridBridgeTests cover range bounds, stale actions, reload and JPEG display.
 BrowserImageStoreTests cover eviction and retired URLs.
 
@@ -263,7 +267,8 @@ Control-click is a context action in the grid and the tree. The DOM event tests
 in scripts/test-grid-resize.mjs exercise these paths without filesystem access.
 
 `MissionNavigationBar` uses browser history, the shared filter delegate and the current breadcrumb
-locations while the host hides its toolbar. The host supplies sidebar visibility and
+locations while the host hides its toolbar. The host can request the same sibling
+menu for the current folder without maintaining a second path or loader. The host supplies sidebar visibility and
 name filter availability. In web presentation the page owns sorting and inspection.
 The header offers recursion only for supported folders. HomeViewTests exercises the
 direct header and the handoff back to native controls. The sidebar retains a suspended query, scroll offset

@@ -98,7 +98,7 @@ import HomeScreenModel
     public init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Self.ink(28, 29, 34).cgColor
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
         scroller.automaticallyAdjustsContentInsets = false
@@ -132,6 +132,13 @@ import HomeScreenModel
         addSubview(resizeEdge)
         overview.isBordered = false
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(pinchOverview(_:))))
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
     }
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
