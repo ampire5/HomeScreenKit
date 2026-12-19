@@ -100,7 +100,8 @@ import Testing
         strip.refresh(host: host)
         let folder = try #require(buttons(strip).first { $0.toolTip == "Folder" }?.superview)
         let photo = try #require(buttons(strip).first { $0.toolTip == "Portrait\nA long name" }?.superview)
-        for height: CGFloat in [64, 100, 168] {
+        var anchors = Set<CGFloat>()
+        for height: CGFloat in [64, 65, 72, 100, 168] {
             strip.frame.size = CGSize(width: 1400, height: height + 18)
             strip.layoutSubtreeIfNeeded()
             let folderArt = try #require(folder.subviews.first)
@@ -109,14 +110,71 @@ import Testing
             let photoRaster = try #require(photoArt.layer?.sublayers?.first(where: { $0.contents != nil }))
             #expect(folderRaster.frame == folder.bounds)
             #expect(folder.bounds.width == 242)
+            let edge = try #require(strip.hitTest(NSPoint(x: 400, y: 3)))
+            #expect(!edge.mouseDownCanMoveWindow)
+            #expect(edge.accessibilityMinValue() as? Int == 46)
+            #expect(edge.accessibilityMaxValue() as? Int == 186)
+            let title = try #require(photo.subviews.compactMap { $0 as? NSTextField }.first)
+            anchors.insert(title.frame.minX)
+            #expect(anchors.count == 1)
+            #expect(photoRaster.contentsGravity == .resizeAspect)
+            #expect(photoRaster.frame.midX == photo.bounds.midX)
             #expect(photoRaster.frame.height == photo.bounds.height)
             #expect(photoRaster.frame.width / photo.bounds.height <= 0.5 / 0.85)
             for field in photo.subviews.compactMap({ $0 as? NSTextField }) where !field.isHidden {
                 #expect(photo.bounds.contains(field.frame))
-                for control in buttons(photo) where control.toolTip == "Pin Tab" || control.toolTip == "Close Tab" {
+                for control in buttons(photo) where control.alphaValue > 0 && (control.toolTip == "Pin Tab" || control.toolTip == "Close Tab") {
                     #expect(!field.frame.intersects(control.frame))
                 }
             }
+        }
+    }
+
+    @Test func rotatingPhotoAspectsKeepOneCaptionAndCenter() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = CGSize(width: 1040, height: 118)
+        func sample(_ w: Int, _ h: Int) throws -> CGImage {
+            let bitmap = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(bitmap.makeImage())
+        }
+        let tall = try sample(60, 100), wide = try sample(150, 100)
+        var caption: CGRect?
+        for image in [tall, wide, try sample(400, 100), nil, wide] {
+            let context = MissionTabStrip.PhotoContext(previous: image == nil ? nil : wide, next: tall)
+            strip.apply([.init(id: 1, title: "Lake", subtitle: "", symbol: "photo", picture: image,
+                               isSelected: true, isPinned: false, photoContext: context)])
+            strip.layoutSubtreeIfNeeded()
+            let chip = try #require(buttons(strip).first { $0.toolTip == "Lake" }?.superview)
+            let label = try #require(chip.subviews.compactMap { $0 as? NSTextField }.first)
+            if caption == nil { caption = label.frame }
+            #expect(caption == label.frame)
+            guard let image else { continue }
+            let layers = try #require(chip.subviews.first?.layer?.sublayers)
+            let main = try #require(layers.first { ($0.contents as AnyObject?) === image && $0.opacity == 1 })
+            #expect(main.frame.midX == chip.bounds.midX)
+            #expect(main.contentsGravity == .resizeAspect)
+            for side in layers where side.opacity < 1 {
+                #expect(!main.frame.intersects(side.frame) || side.frame.isEmpty)
+            }
+        }
+    }
+
+    @Test func landscapePreviewFillsCardDuringResize() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let bitmap = try #require(CGContext(data: nil, width: 150, height: 100, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        strip.apply([.init(id: 1, title: "Lake", subtitle: "", symbol: "photo", picture: bitmap.makeImage(),
+                           isSelected: true, isPinned: false)])
+        let artwork = try #require(buttons(strip).first { $0.toolTip == "Lake" }?.superview?.subviews.first)
+        for height: CGFloat in [90, 118, 186] {
+            strip.frame.size = CGSize(width: 1040, height: height)
+            strip.layoutSubtreeIfNeeded()
+            let raster = try #require(artwork.layer?.sublayers?.first { $0.contents != nil })
+            #expect(raster.frame == artwork.bounds)
         }
     }
 
@@ -146,6 +204,40 @@ import Testing
             }
         }
         #expect(MissionTabStrip.cardSize(stripHeight: 1000).height == 168)
+    }
+
+    @Test func movingAccessoryDoesNotFeedItsMotionBackIntoTheDrag() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 400, width: 800, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let strip = MissionTabStrip()
+        strip.frame.size = CGSize(width: 800, height: strip.displayedHeight)
+        window.contentView?.addSubview(strip)
+        strip.layoutSubtreeIfNeeded()
+        let edge = try #require(strip.hitTest(NSPoint(x: 400, y: 3)))
+        let start = strip.displayedHeight
+        let delta: CGFloat = start > 100 ? -18 : 18
+        func send(_ type: NSEvent.EventType, at y: CGFloat) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 400, y: y),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { edge.mouseDown(with: event) }
+            else if type == .leftMouseDragged { edge.mouseDragged(with: event) }
+            else { edge.mouseUp(with: event) }
+        }
+        let origin = window.frame.origin
+        try send(.leftMouseDown, at: 60)
+        try send(.leftMouseDragged, at: 60 - delta)
+        #expect(strip.displayedHeight == start + delta)
+        window.setFrameOrigin(NSPoint(x: origin.x, y: origin.y - delta))
+        try send(.leftMouseDragged, at: 60)
+        #expect(strip.displayedHeight == start + delta)
+        window.setFrameOrigin(origin)
+        try send(.leftMouseDragged, at: 60)
+        try send(.leftMouseUp, at: 60)
+        #expect(strip.displayedHeight == start)
     }
 
     @Test func updatesAndPreferenceWritesWaitUntilResizeEnds() throws {

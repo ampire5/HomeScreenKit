@@ -183,18 +183,22 @@ Hosts can reserve the top of the split panes with `HomeView(source:tabStripHeigh
 `setTabStripHeight` adjusts the existing pane constraints and inspector inset.
 `pilotSelectionRevision` lets asynchronous commands reject a changed selection.
 MissionResizeCursor tracks a clipped resize edge in the key window. The strip
-uses its full 8 pt bottom margin as a hit target and shows a hairline while hovered
-or dragged. Leaving or losing key status retires the resize cursor. The edge is
-excluded from window dragging and double-click window zoom. A double-click or
+uses its full 8 pt bottom margin as a hit target and shows a centered grip that highlights
+on hover or drag. Leaving or losing key status retires the resize cursor. The edge is
+excluded from both AppKit window dragging (mouseDownCanMoveWindow) and host title actions. A double-click or
 the edge's keyboard activation toggles compact and last expanded height.
 
 MissionTabStrip uses the host's backdrop and retained artwork with a dark caption
 gradient. Its 242 pt nominal card width depends only on available horizontal space.
-Card height ranges from 28 to 168 pt plus 18 pt of strip margins; the compact end
-shows titles and controls, with artwork fading in as height increases. A portrait
-keeps its caption arrangement while height changes. The scrolling offset and
+Card height defaults to 72 pt and ranges from 28 to 168 pt plus 18 pt of strip margins; the compact end
+shows titles and controls, with artwork fading in as height increases. PhotoContext
+centers the current image with aspect fit and dims the optional adjacent images.
+The title stays at the lower edge across aspect changes. Folder mosaics keep their
+full-bleed layout and a single portrait fits in the center. The flipped document tracks the top of
+the clip view. The host frame, strip layout and artwork update in one transaction
+with implicit actions disabled. The scrolling offset and
 artwork identity remain stable during vertical resizing. The edge records absolute
-pointer travel, queues only the latest height for a view-bound display link, pauses
+screen-space pointer travel even when the fullscreen host moves, queues only the latest height for a view-bound display link, pauses
 when no motion is pending, and invalidates the link on end/cancel. The local
 `displayedHeight` is authoritative for intrinsic size and container layout while
 resizing. UserDefaults and a shared tab refresh are committed after release or a

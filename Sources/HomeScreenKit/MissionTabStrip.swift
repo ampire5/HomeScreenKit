@@ -23,11 +23,12 @@ import HomeScreenModel
 @MainActor public final class MissionTabStrip: NSView {
     private static let key = "mission-tab-preview-height"
     private static let expandedKey = "mission-tab-last-expanded-height"
-    private static let defaultHeight: CGFloat = 118
+    private static let defaultHeight: CGFloat = 90
     public static let cardHeightRange: ClosedRange<CGFloat> = 28...168
     public static let compactHeight: CGFloat = cardHeightRange.lowerBound + 18
+    private static let maximumHeight = cardHeightRange.upperBound + 18
     private static func clamped(_ proposed: CGFloat) -> CGFloat {
-        min(cardHeightRange.upperBound + 18, max(cardHeightRange.lowerBound + 18, proposed.rounded()))
+        min(maximumHeight, max(compactHeight, proposed.rounded()))
     }
     public static func cardSize(stripHeight: CGFloat) -> CGSize {
         let h = clamped(stripHeight) - 18
@@ -51,10 +52,15 @@ import HomeScreenModel
     private func displayHeight(_ proposedHeight: CGFloat) -> Bool {
         let height = Self.clamped(proposedHeight)
         guard height != displayedHeight else { return false }
+        // Apply the host frame, clip and artwork together, including the last mouse-up.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         displayedHeight = height
         invalidateIntrinsicContentSize()
-        onHeight?(height)
         needsLayout = true
+        onHeight?(height)
+        if window != nil { layoutSubtreeIfNeeded() }
         return true
     }
 
@@ -133,29 +139,45 @@ import HomeScreenModel
         displayHeight(Self.height)
     }
 
+    /// A photo tab keeps its subject centered even when the filmstrip has
+    /// no decoded neighbors. Absence of this value selects normal cover layout.
+    public struct PhotoContext {
+        let previous: CGImage?
+        let next: CGImage?
+
+        public init(previous: CGImage? = nil, next: CGImage? = nil) {
+            self.previous = previous
+            self.next = next
+        }
+    }
+
     public struct Tab {
         public let id: Int
         public let title: String
         public let subtitle: String
         public let symbol: String
         public let picture: CGImage?
+        public let photoContext: PhotoContext?
         public let isSelected: Bool
         public let isPinned: Bool
 
         public init(id: Int, title: String, subtitle: String, symbol: String, picture: CGImage?,
-                    isSelected: Bool, isPinned: Bool) {
+                    isSelected: Bool, isPinned: Bool, photoContext: PhotoContext? = nil) {
             self.id = id
             self.title = title
             self.subtitle = subtitle
             self.symbol = symbol
             self.picture = picture
+            self.photoContext = photoContext
             self.isSelected = isSelected
             self.isPinned = isPinned
         }
     }
 
     private let scroller = NSScrollView()
-    private let row = NSView()
+    // Keep the document origin at the fixed top edge when the clip height changes.
+    private final class TabRow: NSView { override var isFlipped: Bool { true } }
+    private let row = TabRow()
     private let previous = MissionTabStrip.tool("chevron.left", "Scroll Tabs Left")
     private let next = MissionTabStrip.tool("chevron.right", "Scroll Tabs Right")
     private let add = MissionTabStrip.tool("plus", "New Tab")
@@ -474,12 +496,13 @@ import HomeScreenModel
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard hovered || dragStart != nil else { return }
-            NSColor.controlAccentColor.withAlphaComponent(dragStart == nil ? 0.55 : 0.9).setFill()
-            let inset: CGFloat = 10
-            let line = NSRect(x: bounds.minX + inset, y: bounds.midY - 0.75,
-                              width: max(0, bounds.width - 2 * inset), height: 1.5)
-            NSBezierPath(roundedRect: line, xRadius: 0.75, yRadius: 0.75).fill()
+            // The visible grip marks the divider. Keep the whole edge draggable.
+            let active = hovered || dragStart != nil
+            let width = min(bounds.width, active ? 64 : 42)
+            let grip = NSRect(x: floor(bounds.midX - width / 2), y: bounds.midY - 1.5, width: width, height: 3)
+            let color = active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
+            color.withAlphaComponent(active ? 1 : 0.48).setFill()
+            NSBezierPath(roundedRect: grip, xRadius: 1.5, yRadius: 1.5).fill()
         }
 
         override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
@@ -501,6 +524,17 @@ import HomeScreenModel
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+        // A transparent titlebar accessory normally participates in window dragging.
+        // The grip owns the entire gesture, including a drag outside its bounds.
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        // Fullscreen AppKit can move the accessory window as its height changes.
+        // Its local pointer coordinates then include the previous resize step.
+        private func screenY(_ event: NSEvent) -> CGFloat {
+            let point = event.locationInWindow
+            return event.window?.convertPoint(toScreen: point).y ?? point.y
+        }
+
         override func mouseDown(with event: NSEvent) {
             guard let strip else { return }
             if event.clickCount == 2 {
@@ -510,14 +544,13 @@ import HomeScreenModel
             }
             pointer?.begin(event)
             strip.beginResize()
-            dragStart = (event.locationInWindow.y, strip.displayedHeight)
+            dragStart = (screenY(event), strip.displayedHeight)
             needsDisplay = true
         }
 
         override func mouseDragged(with event: NSEvent) {
             guard let dragStart else { return }
-            // The edge moves during layout. Window coordinates keep the pointer delta stable.
-            strip?.resizeTabs(to: dragStart.height + dragStart.y - event.locationInWindow.y)
+            strip?.resizeTabs(to: dragStart.height + dragStart.y - screenY(event))
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -549,6 +582,8 @@ import HomeScreenModel
         override func cancelOperation(_ sender: Any?) { cancelDrag() }
         override func moveUp(_ sender: Any?) { _ = adjust(by: 1) }
         override func moveDown(_ sender: Any?) { _ = adjust(by: -1) }
+        override func accessibilityMinValue() -> Any? { Int(MissionTabStrip.compactHeight) }
+        override func accessibilityMaxValue() -> Any? { Int(MissionTabStrip.maximumHeight) }
         override func accessibilityValue() -> Any? { strip.map { Int($0.displayedHeight) } }
         override func accessibilityPerformIncrement() -> Bool { adjust(by: 1) }
         override func accessibilityPerformDecrement() -> Bool { adjust(by: -1) }
@@ -778,10 +813,12 @@ import HomeScreenModel
         let preview = min(1, max(0, (height - 28) / 36))
         artwork.alphaValue = preview
         artwork.isHidden = preview == 0
-        let room = min(1, max(0, (height - 64) / 14))
-        let edge = 36 - 23 * room
-        let captionX = max(edge, artwork.captionX)
-        let width = max(1, bounds.width - captionX - edge)
+        // Reserve space for a pinned icon at every height. Hidden hover
+        // controls should never make the title slide sideways during a drag.
+        let showTools = hovered && height < 66
+        let inset: CGFloat = pinned || showTools ? 36 : 13
+        let captionX = inset
+        let width = max(1, bounds.width - captionX - inset)
         let detail = subtitle.stringValue.isEmpty ? 0 : min(1, max(0, (height - 48) / 16))
         subtitle.isHidden = detail == 0
         subtitle.alphaValue = detail
@@ -801,6 +838,7 @@ import HomeScreenModel
     override func mouseEntered(with event: NSEvent) { hovered = true; updateActions() }
     override func mouseExited(with event: NSEvent) { hovered = false; updateActions() }
     private func updateActions() {
+        needsLayout = true
         pin.alphaValue = hovered || pinned ? 1 : 0
         close.alphaValue = hovered ? 1 : 0
     }
@@ -814,10 +852,10 @@ import HomeScreenModel
             pick.toolTip = [tab.title, tab.subtitle].filter { !$0.isEmpty }.joined(separator: "\n")
             needsLayout = true
         }
-        if symbol != tab.symbol || picture !== tab.picture {
+        if symbol != tab.symbol || picture !== tab.picture || !artwork.matches(tab.photoContext) {
             picture = tab.picture
             symbol = tab.symbol
-            artwork.update(picture: tab.picture, symbol: tab.symbol)
+            artwork.update(picture: tab.picture, symbol: tab.symbol, context: tab.photoContext)
             needsLayout = true
         }
         if chipState?.selected != tab.isSelected || chipState?.pinned != tab.isPinned || chipState?.canClose != canClose {
@@ -847,35 +885,41 @@ import HomeScreenModel
     private let raster = CALayer()
     private let shade = CAGradientLayer()
     private var picture: CGImage?
-    private var symbol = ""
 
-    private var pictureWidth: CGFloat {
-        guard let picture, symbol != "folder" else { return bounds.width }
-        let aspect = CGFloat(picture.width) / CGFloat(picture.height)
-        return min(bounds.width, bounds.height * aspect / 0.85)
+    private var centered = false
+    private var previous: CALayer?
+    private var next: CALayer?
+
+    func matches(_ context: MissionTabStrip.PhotoContext?) -> Bool {
+        centered == (context != nil) && (previous?.contents as AnyObject?) === context?.previous && (next?.contents as AnyObject?) === context?.next
     }
 
-    var captionX: CGFloat {
-        // Keep enough text width to move the caption into the empty side of a portrait.
-        // Decide the portrait's caption arrangement at maximum height so
-        // dragging never switches it abruptly between side and overlay.
-        guard let picture, symbol != "folder" else { return 13 }
-        let ratio = CGFloat(picture.width) / CGFloat(picture.height)
-        let maximumArtwork = min(bounds.width, MissionTabStrip.cardHeightRange.upperBound * ratio / 0.85)
-        return bounds.width - maximumArtwork >= 96 ? pictureWidth + 9 : 13
+    private func neighbor(_ existing: CALayer?, image: CGImage?) -> CALayer? {
+        guard let image else {
+            existing?.removeFromSuperlayer()
+            return nil
+        }
+        let side = existing ?? CALayer()
+        if existing == nil {
+            side.contentsGravity = .resizeAspectFill
+            side.masksToBounds = true
+            side.opacity = 0.48
+            layer?.insertSublayer(side, below: raster)
+        }
+        side.contents = image
+        return side
     }
 
-    func update(picture: CGImage?, symbol: String) {
+    func update(picture: CGImage?, symbol: String, context: MissionTabStrip.PhotoContext?) {
         self.picture = picture
-        self.symbol = symbol
         if raster.superlayer == nil {
             layer?.backgroundColor = MissionTabStrip.ink(37, 49, 64).cgColor
             raster.contentsGravity = .resizeAspectFill
             layer?.addSublayer(raster)
             shade.startPoint = CGPoint(x: 0.5, y: 1)
             shade.endPoint = CGPoint(x: 0.5, y: 0)
-            shade.locations = [0, 0.48, 0.8, 1]
-            shade.colors = [0, 0.02, 0.5, 0.88].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
+            shade.locations = [0, 0.42, 0.82, 1]
+            shade.colors = [0, 0.02, 0.67, 0.91].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
             layer?.addSublayer(shade)
             icon.imageScaling = .scaleNone
             icon.contentTintColor = MissionTabStrip.ink(139, 190, 248)
@@ -884,7 +928,10 @@ import HomeScreenModel
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        raster.contentsGravity = .resizeAspectFill
+        centered = context != nil
+        previous = neighbor(previous, image: context?.previous)
+        next = neighbor(next, image: context?.next)
+        raster.contentsGravity = centered || picture.map({ $0.width < $0.height }) == true ? .resizeAspect : .resizeAspectFill
         raster.contents = picture
         CATransaction.commit()
         needsLayout = true
@@ -896,9 +943,18 @@ import HomeScreenModel
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // Portraits and near-square images keep a modest vertical crop. A narrow
-        // artwork area leaves the remaining card for the caption.
-        raster.frame = NSRect(x: 0, y: 0, width: pictureWidth, height: bounds.height)
+        if let picture, centered || picture.width < picture.height {
+            let width = min(bounds.width, bounds.height * CGFloat(picture.width) / CGFloat(picture.height))
+            let margin = (bounds.width - width) / 2
+            raster.frame = NSRect(x: margin, y: 0, width: width, height: bounds.height)
+            let side = max(0, margin - 1)
+            previous?.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
+            next?.frame = NSRect(x: bounds.width - side, y: 0, width: side, height: bounds.height)
+        } else {
+            raster.frame = bounds
+            previous?.frame = .zero
+            next?.frame = .zero
+        }
         shade.frame = bounds
         CATransaction.commit()
         icon.frame = NSRect(x: bounds.midX - 11, y: bounds.height - 31, width: 22, height: 22)
