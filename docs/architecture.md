@@ -8,7 +8,6 @@ authority for dependencies. Applications supply media/filesystem policy; this pa
 | Target | Role | Entry points |
 |---|---|---|
 | HomeScreenModel | Browser entries, locations, sort/filter/history and layout rules | `Sources/HomeScreenModel/BrowserEntry.swift`, `Sources/HomeScreenModel/BrowserHistory.swift` |
-| HomeScreenWeb | Optional WebKit grid, sidebar, document and compressed viewport | `Sources/HomeScreenWeb/BrowserDocument.swift`, `BrowserGridBridge.swift`, `BrowserImageStore.swift`, `BrowserPage.swift` |
 | HomeScreenKit | Home/sidebar/browser UI, cards and source contract | `Sources/HomeScreenKit/HomeSource.swift`, `Sources/HomeScreenKit/HomeView.swift`, `Sources/HomeScreenKit/HomeBrowserView.swift` |
 | HomeChrome | Shared glass, palette, icons and chrome | `Sources/HomeChrome` |
 | FilmstripModel | Layout, scroll, hit and resize policies | `Sources/FilmstripModel` |
@@ -20,63 +19,6 @@ authority for dependencies. Applications supply media/filesystem policy; this pa
 HomeScreenKit depends on HomeScreenModel/HomeChrome; Filmstrip depends on FilmstripModel/HomeChrome;
 Slots depends on SlotModel/SlotChrome/HomeChrome. Models do not depend on the applications. The demo executable
 exercises the package with synthetic data.
-
-## Optional WebKit presentation
-
-HomeScreenWeb depends only on HomeScreenModel within this package. Native hosts can omit the
-product. For a minimal video host see `Tests/HomeScreenWebTests/BrowserGridBridgeTests.swift`.
-It runs the real grid and sidebar twice without a start page or HomeView.
-
-1. Retain one BrowserDocument per presented tab. Supply plain text nouns and optionally the
-   name of an external search provider. Only pass trusted application markup as startFragment.
-   Attach its web view and create BrowserGridBridge with the same BrowserTab and document.images.
-2. Set receive and onReady before load. On a new document reset the bridge and send its
-   snapshot via reset. On same-location changes call advanceIfUnchanged to preserve compressed
-   slots only when all requested revisions still agree. Otherwise reset. Track place separately
-   from listing generation for same-folder keyboard commands.
-3. Route range, scroll and sidebar range messages to the bridge. Use action to resolve a
-   click or keyboard request to a stable ID before dispatching host commands. The host checks
-   native focus, routes navigation and supplies menus, labels, sorting and search services.
-   Call sidebarAction with the displayed revision and an optional result list. It applies
-   expansion or folding to the logical tree and returns only explicit navigation destinations.
-   HomeView.routeSidebar maps these to the current view, a file tab or the host window callback.
-4. Fulfill BrowserTab image requests using current bridge.byID slots. Verify identity and
-   generation before late delivery. Synchronous hits are included in the range response.
-   Batch later image changes into generation-bound patch messages. The scheme handler serves
-   only resident compressed bytes. Close with document.stop and transition the tab to closed
-   when its host closes. A renderer replacement alone leaves the tab alive.
-
-Each load rotates the main-frame message handler and checks the active navigation.
-BrowserDocument owns the local page and stops callbacks from previous loads.
-Accessing web or loading the page creates the WKWebView on demand. Use
-webIfCreated for passive checks and teardown. The image store and keyboard
-ownership checks work before any view exists. BrowserDocumentLifetimeTests
-cover both native-only use and reuse of the first web view.
-BrowserGridBridgeTests cover range bounds, stale actions, reload and JPEG display.
-BrowserImageStoreTests cover eviction and retired URLs.
-
-### Editing the WebKit interface
-
-The grid and sidebar use `Sources/HomeScreenWeb/WebUI/grid.html` (body fragment),
-`grid.css` and `grid.js`. SwiftPM embeds their bytes in the product. BrowserPage supplies
-the document shell, content policy, host labels, script handler name and optional start fragment.
-
-A jump by at least one viewport height with a clean layout coalesces in a microtask.
-Ordinary scroll updates remain frame-paced. The grid posts visible demand before
-mounting cards, with one range in flight and only the newest pending range retained.
-A retained card reuses geometry until layout replaces the grid metrics. Merge applies
-metadata and image changes directly. Focus can update independently of layout.
-
-Debug hosts can share a BrowserLiveUI across their BrowserDocuments. Call enableLiveUI
-before load, pauseLiveUI when the host hides a page, and stop on teardown. Supply the
-host's start directory and renderer if it has a start page. Only use trusted checkouts.
-The scripts can send real browser commands. BrowserLiveFiles reads named, owner-controlled
-regular files on a serial utility queue. Directory and file notifications are coalesced.
-There is no idle scan. The last document detaching stops the watchers.
-
-CSS swaps text in the existing style nodes. HTML and script edits call onLiveReload before
-a fresh document load. Hosts should capture the anchor and replay state from onReady.
-BrowserLiveUITests covers atomic and in-place saves, DOM identity and deferred reloads.
 
 ## Integration and ownership
 
@@ -90,32 +32,19 @@ collection. The subscription starts before cache delivery. BrowserTab+Listing ha
 cached verification, order changes and errors. A failed relist retains a complete snapshot.
 The AppKit host uses the same subscribe and receive paths with its own presentation callbacks.
 BrowserTab.cards stores review marks, facts, summaries and decoder availability. The host
-owns unreadable-file observation. BrowserGridBridge.card produces a payload only for a
-resident identity. BrowserGridBridgeTests.standaloneClipGridAndSidebar exercises a real
-WKWebView, streamed clips, cached and deferred image delivery, reload and selection.
-BrowserDocument.routeNavigation forwards arrow keys from window chrome to the
-current grid. Hosts supply the active location token and handle parent and open
-commands. BrowserGridAppearance carries shape, name placement, metadata visibility and
-folderStyle. The default is posters. Cards and list change only folder geometry.
-Cover demand uses the rendered cover size. BrowserFolderLayoutTests exercises
-mixed sections, offscreen jumps, identity and keyboard row boundaries.
-Hosts send its message as options on reset and appearance and validate incoming
-gridOption changes against the current place. Persistence belongs to the host.
-A host can restore focus and move in one call to pilot.navigateGrid with a
-current place token. Arrows from empty space, buttons or switches return to
-the viewport. Text editors, sliders and the sidebar tree retain local arrows.
-BrowserGridBridge.typeName cancels replaced searches. Hosts recheck keyboard focus before
-applying results. BrowserCardCommand resolves modifiers for both renderers.
-BrowserCollection.visibleStart excludes folded folders from selection and bulk commands.
-BrowserTab.perform validates the active phase, location and entry again after a selection
-callback. BrowserTab.rearrange submits a filter or sort to the current subscription.
-BrowserHistory stores the optional anchor with its existing bounded per-location memory.
+owns unreadable-file observation. A custom native renderer can share BrowserGridBridge
+for bounded resident identity tracking, and BrowserImageStore for revision-tagged JPEG
+bytes. A grid retains one active viewport and validates each incoming generation and
+sequence. BrowserGridBridgeTests cover stale requests, bounds and repeated large-list
+scrolls. BrowserImageStoreTests cover priority eviction, resident bytes and revisions.
+BrowserGridAppearance carries shape, name placement, metadata visibility and folder
+style. Persistence belongs to the host.
+BrowserCardCommand resolves pointer modifiers. BrowserCollection.visibleStart excludes
+folded folders from selection and bulk commands. BrowserTab.perform validates the active
+phase, location and entry again after a selection callback. BrowserTab.rearrange submits
+a filter or sort to the current subscription. BrowserHistory stores the optional anchor
+with its existing bounded per-location memory.
 BrowserCollection.updateLastViewed resolves all aliases and ignores older history replies.
-BrowserGridBridge retains one previous bounded ID window for unmodified pointer selection
-during refresh. A changed location clears that window. Sidebar favorite drags carry opaque
-tokens and both indices. The host resolves them against the active sidebar revision before
-persistence. Test the JS handlers with node --test scripts/test-grid-resize.mjs and the
-native checks with BrowserGridBridgeFavoriteMoveTests and BrowserGridBridgeTests.
 The native grid can explicitly supply its layout offset when using the same collection.
 
 - Implement `BrowserListingSource` to supply direct streams, cached snapshots and child folders.
@@ -132,8 +61,7 @@ The native grid can explicitly supply its layout offset when using the same coll
   large submenus on demand. Closing cancels the request. Changing the path or
   calling cancelSiblingMenu on hide also revokes selection. See MissionSiblingMenuTests.
   Hosts can set showsGridControls to false for embedded tool pages. Back and Forward
-  stay available. The web grid recognizes the photos surface as a collection with
-  host-provided title, noun, sort keys and empty hint. Library access remains in the host.
+  stay available. Collection titles, nouns, sort keys and empty hints belong to the host.
 
 - Call `tab.requestImages` with visible IDs first and a trailing margin. `tab.images.deliver`
   receives deduplicated IDs, the visible count, photo width and cover width. The empty request
@@ -144,8 +72,7 @@ The native grid can explicitly supply its layout offset when using the same coll
   Transition to `.closed` once to cancel listing, pending order publication and sidebar work.
 - BrowserTab.navigate records the current selection and viewport offset for Back, Forward and
   Up. The host resolves the parent location and applies Arrival when loading the destination.
-  The source-specific Back fallback stays in HomeBrowserView. See BrowserTabTests and
-  BrowserGridBridgeSidebarActionTests for view-independent command coverage.
+  The source-specific Back fallback stays in HomeBrowserView. See BrowserTabTests for view-independent command coverage.
 - Reset the collection on navigation, set its order,
   accept listing updates and submit ordering with source options. Above the inline threshold
   one sort builds the filtered entries, date groups and ID/URL indexes off the main actor.
@@ -277,13 +204,12 @@ membership. The last tab cannot detach or close through the menu.
 
 The file search field returns focus through filterReturnView on Escape. Tree
 search moves to results on Down and restores the previous viewport when closed.
-Control-click is a context action in the grid and the tree. The DOM event tests
-in scripts/test-grid-resize.mjs exercise these paths without filesystem access.
+Control-click is a context action in the grid and the tree.
 
 `MissionNavigationBar` uses browser history, the shared filter delegate and the current breadcrumb
 locations while the host hides its toolbar. The host can request the same sibling
 menu for the current folder without maintaining a second path or loader. The host supplies sidebar visibility and
-name filter availability. In web presentation the page owns sorting and inspection.
+name filter availability.
 The header offers recursion only for supported folders. HomeViewTests exercises the
 direct header and the handoff back to native controls. The sidebar retains a suspended query, scroll offset
 and field selection while hidden and cancels outstanding search work.
@@ -356,14 +282,13 @@ a released kit tag before app pins change. Keep application-specific persistence
   retaining the query and completed results. Hosts pause it on hide and clear it on close.
 - TabOverviewNavigation operates on ordered stable IDs. The host supplies search text and
   the pinned group and owns actual window moves, thumbnails and key routing.
-- MissionNavigationBar.setToolbarStyle and window.pilot.toolbarStyle accept A (compact)
+- MissionNavigationBar.setToolbarStyle accepts A (compact)
   and B (icons with labels). The host owns persistence, observes changes, updates the
   bar's preferredHeight constraint and handles toolbarStyle context menu coordinates.
-  Styling retains the live grid and input handlers. A double-click on the header
-  background emits zoomWindow with the generation. The app owns window actions.
-- HomeScreenWeb BrowserGridPatches accepts resident slot numbers. The host supplies readiness,
+  Styling retains the live grid and input handlers. The app owns window actions.
+- BrowserGridPatches accepts resident slot numbers. The host supplies readiness,
   residency and an asynchronous send with completion. Trim after range changes, schedule on
-  resume and reset when replacing the document or slot mapping. Old callbacks cannot release
+  resume and reset when replacing the slot mapping. Old callbacks cannot release
   a newer batch. BrowserGridPatchesTests exercise the queue without a window.
 - A host handling the grid's folderSection message validates the listing and place, uses the
   visible folder offset for file operations and returns folded in the next snapshot.
@@ -373,28 +298,24 @@ a released kit tag before app pins change. Keep application-specific persistence
 
 ## Integrating a clip browser
 
-Use `BrowserGridBridgeTests.standaloneClipGridAndSidebar` as the executable
-example. It runs a real local document with 400 fixture entries. The JPEG
-provider is synthetic. A video application supplies time-based frames through
+A host can use the AppKit HomeView or supply its own native renderer.
+BrowserTabTests and BrowserGridBridgeTests cover logical tab navigation and the
+bounded resident viewport. A video application supplies time-based frames through
 its own bounded decoder and cache.
 
 1. Keep a BrowserTab for each logical tab. Use BrowserListingSource and
    BrowserCollection.Options(fileNoun: "clip") for streamed entries.
-2. Connect BrowserDocument to BrowserGridBridge using the document's image
-   store. On navigation advance the place token. On document reload reset
-   the resident window, send the current snapshot, then send sidebar state.
+2. For a custom renderer, connect BrowserGridBridge to a BrowserImageStore.
+   Reset the image store on navigation and validate each generation before
+   submitting a fresh viewport.
 3. Resolve thumbnail demand by stable ID. Before delivery validate the
-   generation and look up the current slot with byID. Publish patches for
-   resident slots. Drop stale results after navigation or replacement.
-4. Route focus, viewport, keyboard, sidebar and grid actions through the bridge.
-   The application owns opening, editing, saved settings and playback.
+   generation and look up the current slot with byID.
+4. Use the tab's collection, selection and sidebar APIs to dispatch the
+   focused native view's actions. The application owns opening, editing, saved
+   settings and playback.
 5. Keep a MissionTabHost per window if using the native strip. Give compatible
    windows the same drag domain. The application owns transfer and detach.
    On hide, park demand and retain the tab. On close, cancel outstanding work.
-
-The test checks delayed image delivery, offscreen keyboard selection, opening
-by identity, grid appearance and sidebar focus after hiding. It does not load
-a video or require an application-specific session or window registry.
 
 MissionNavigationBar.makeWindowToolbar() provides native AppKit toolbar items to a
 window that owns its toolbar. The header itself becomes the path and filter item.

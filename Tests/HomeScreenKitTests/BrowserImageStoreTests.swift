@@ -1,5 +1,5 @@
 import Foundation
-import HomeScreenWeb
+import HomeScreenKit
 import Testing
 
 @MainActor @Suite struct BrowserImageStoreTests {

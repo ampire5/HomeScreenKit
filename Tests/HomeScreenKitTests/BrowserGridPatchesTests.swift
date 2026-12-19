@@ -1,4 +1,4 @@
-@testable import HomeScreenWeb
+@testable import HomeScreenKit
 import Testing
 
 @MainActor struct BrowserGridPatchesTests {

@@ -1,6 +1,6 @@
 import Foundation
 import HomeScreenModel
-import HomeScreenWeb
+import HomeScreenKit
 import Testing
 
 @MainActor struct BrowserGridCardTests {

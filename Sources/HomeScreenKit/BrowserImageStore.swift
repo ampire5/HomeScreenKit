@@ -1,11 +1,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import WebKit
 
-/// Each URL identifies a slot in this document's window. All replies are
-/// synchronous reads of already compressed bytes. No task survives start(_:).
-@MainActor public final class BrowserImageStore: NSObject, WKURLSchemeHandler {
+/// A bounded, revision-tagged store for the current thumbnail viewport.
+@MainActor public final class BrowserImageStore {
     public static let scheme = "home-window"
 
     private struct Blob {
@@ -14,27 +12,11 @@ import WebKit
     }
     private var slots: [Int: Blob] = [:]
     private var serial = 0
-    // Separate from the viewport ranks. A panel cannot evict visible file thumbnails.
-    private var previews: [String:Data] = [:]
-    public func endPreview(_ group: String) {
-        previews = previews.filter { !$0.key.hasPrefix("home-window://"+group+"/") }
-    }
-    public func preview(_ data: Data, group: String) -> String? {
-        guard group == "peek" || group == "overview", data.count <= 512 * 1024, !data.isEmpty,
-              previews.count < 58, previews.values.reduce(0, { $0 + $1.count }) + data.count <= 6 * 1024 * 1024 else { return nil }
-        serial += 1
-        let key = "home-window://"+group+"/"+String(serial)
-        previews[key] = data
-        return key
-    }
     public private(set) var generation = 0
     public private(set) var bytes = 0
     public private(set) var peakBytes = 0
-    public private(set) var served = 0
-    public private(set) var misses = 0
     public private(set) var dropped = 0
     public private(set) var peakSlots = 0
-    public private(set) var transfers = 0
     public private(set) var raw = 0
     public private(set) var encoded = 0
     public private(set) var ranks: [Int: Int] = [:]
@@ -55,7 +37,6 @@ import WebKit
     public init(budget: Int = 24 * 1024 * 1024) { self.budget = budget }
 
     public func pause() {
-        previews.removeAll()
         pending.removeAll()
         pendingBytes = 0
         invalidated = true
@@ -94,7 +75,6 @@ import WebKit
         return "\(Self.scheme)://thumb/\(generation)/\(slot.revision)/\(i)"
     }
     public func data(for url: URL) -> Data? {
-        if let data = previews[url.absoluteString] { return data }
         guard url.scheme == Self.scheme, url.host == "thumb",
               let i = Int(url.lastPathComponent), let slot = slots[i], src(i) == url.absoluteString else { return nil }
         return slot.data
@@ -182,19 +162,4 @@ import WebKit
         }
     }
 
-    public func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, let data = data(for: url) else {
-            misses += 1
-            task.didFailWithError(URLError(.resourceUnavailable))
-            return
-        }
-        served += 1
-        transfers += data.count
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-            headerFields: ["Access-Control-Allow-Origin": "*", "Content-Type": "image/jpeg", "Content-Length": String(data.count), "Cache-Control": "no-store"])
-        task.didReceive(response ?? URLResponse(url: url, mimeType: "image/jpeg", expectedContentLength: data.count, textEncodingName: nil))
-        task.didReceive(data)
-        task.didFinish()
-    }
-    public func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }

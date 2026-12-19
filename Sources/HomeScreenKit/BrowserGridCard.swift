@@ -1,7 +1,7 @@
 import Foundation
 import HomeScreenModel
 
-/// Builds a grid item for the WebKit transport from the logical browser's card data.
+/// Builds a grid item from the logical browser’s card data.
 public enum BrowserGridCard {
     public static func item(index: Int, entry: BrowserEntry, marks: BrowserCardMarks, isCollection: Bool,
                             imageSource: String?, noun: String = "photo") -> [String: Any] {

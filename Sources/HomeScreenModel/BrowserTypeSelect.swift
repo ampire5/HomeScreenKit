@@ -25,7 +25,7 @@ public struct BrowserTypeSelect: Sendable {
         match(prefix, count: names.count, from: start) { names[$0] }
     }
 
-    /// The virtual grid can search its native snapshot without copying all names into WebKit.
+    /// The grid can search its native snapshot without copying all names.
     public static func match(_ prefix: String, count: Int, from start: Int, name: (Int) -> String) -> Int? {
         guard count > 0 else { return nil }
         let wanted = fold(prefix)

@@ -2,7 +2,8 @@ import AppKit
 import HomeScreenModel
 
 /// A retained title row for hosts that draw a tab strip and reserve their own chrome.
-public final class MissionNavigationBar: NSVisualEffectView {
+public final class MissionNavigationBar: NSView {
+    private let backdrop = NSVisualEffectView()
     private var inToolbar = false
     private weak var historyGroup: NSToolbarItemGroup?
     private weak var sidebarGroup: NSToolbarItemGroup?
@@ -102,9 +103,12 @@ public final class MissionNavigationBar: NSVisualEffectView {
     public init(home: HomeView? = nil) {
         self.home = home
         super.init(frame: .zero)
-        material = .titlebar
-        blendingMode = .withinWindow
-        state = .followsWindowActiveState
+        backdrop.material = .titlebar
+        backdrop.blendingMode = .withinWindow
+        backdrop.state = .followsWindowActiveState
+        backdrop.frame = bounds
+        backdrop.autoresizingMask = [.width, .height]
+        addSubview(backdrop)
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
         brand.textColor = .labelColor
         addSubview(brand)
@@ -502,6 +506,7 @@ extension MissionNavigationBar: NSToolbarDelegate, NSMenuDelegate {
     public func makeWindowToolbar() -> NSToolbar {
         precondition(!inToolbar && superview == nil)
         inToolbar = true
+        backdrop.removeFromSuperview()
         for view in [brand, sidebar, back, forward, up, start, open, options, find, settings] {
             view.removeFromSuperview()
         }
