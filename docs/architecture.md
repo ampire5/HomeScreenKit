@@ -182,19 +182,26 @@ host moves the retained strip between views. See MissionTabHostTests.
 Hosts can reserve the top of the split panes with `HomeView(source:tabStripHeight:)`.
 `setTabStripHeight` adjusts the existing pane constraints and inspector inset.
 `pilotSelectionRevision` lets asynchronous commands reject a changed selection.
-MissionResizeCursor tracks a clipped resize grip in the key window. The grip
-owner forwards drag begin, end and cancellation. Exiting restores the arrow
-only if the grip still owns the displayed resize cursor and no drag is active.
-MissionTitleTests in Loupe exercises both tab and sidebar grip sizes.
+MissionResizeCursor tracks a clipped resize edge in the key window. The strip
+uses its full 8 pt bottom margin as a hit target and shows a hairline while hovered
+or dragged. Leaving or losing key status retires the resize cursor. The edge is
+excluded from window dragging and double-click window zoom. A double-click or
+the edge's keyboard activation toggles compact and last expanded height.
 
-MissionTabStrip lays artwork across the full chip, with a bottom gradient for
-the title and separate corner buttons. Card height ranges from 64 to 168 points.
-The strip reserves another 18 points for margins and the resize grip. Its
-2.42:1 card proportions match the folder mosaic, and widths depend on strip
-height and available space only. A portrait viewer uses a narrow artwork area
-and the side of the card for its caption. Hosts can use cardSize(stripHeight:)
-when preparing previews.
-MissionTabStrip preserves manual scrolling on a background update. AppKit
+MissionTabStrip uses the host's backdrop and retained artwork with a dark caption
+gradient. Its 242 pt nominal card width depends only on available horizontal space.
+Card height ranges from 28 to 168 pt plus 18 pt of strip margins; the compact end
+shows titles and controls, with artwork fading in as height increases. A portrait
+keeps its caption arrangement while height changes. The scrolling offset and
+artwork identity remain stable during vertical resizing. The edge records absolute
+pointer travel, queues only the latest height for a view-bound display link, pauses
+when no motion is pending, and invalidates the link on end/cancel. The local
+`displayedHeight` is authoritative for intrinsic size and container layout while
+resizing. UserDefaults and a shared tab refresh are committed after release or a
+cancelled gesture. Preview/model updates arriving in the meantime apply afterwards.
+MissionTabHostTests cover stable IDs, widths, compact controls and deferred updates;
+Loupe's MissionTabStripTests and real-window resize workload cover the edge and
+mount. AppKit
 periodic drag updates scroll the strip near its edges while dragging. A valid
 drop uses the same pinned boundary for the marker and the final insertion.
 MissionTabHostTests cover stable IDs and retained controls.

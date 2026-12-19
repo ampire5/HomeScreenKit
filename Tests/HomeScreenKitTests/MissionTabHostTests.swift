@@ -11,7 +11,8 @@ import Testing
             .init(id: 20, title: "Hill", subtitle: "", symbol: "folder", picture: nil, isSelected: false, isPinned: false)
         ]
         var actions: [String] = []
-        func scheduleTabRefresh() {}
+        var refreshes = 0
+        func scheduleTabRefresh() { refreshes += 1 }
         func newTab() { actions.append("new") }
         func showTabOverview() { actions.append("overview") }
         func selectTab(_ id: Int) { actions.append("select \(id)") }
@@ -107,7 +108,7 @@ import Testing
             let folderRaster = try #require(folderArt.layer?.sublayers?.first(where: { $0.contents != nil }))
             let photoRaster = try #require(photoArt.layer?.sublayers?.first(where: { $0.contents != nil }))
             #expect(folderRaster.frame == folder.bounds)
-            #expect(abs(folder.bounds.width / folder.bounds.height - 2.42) < 0.01)
+            #expect(folder.bounds.width == 242)
             #expect(photoRaster.frame.height == photo.bounds.height)
             #expect(photoRaster.frame.width / photo.bounds.height <= 0.5 / 0.85)
             for field in photo.subviews.compactMap({ $0 as? NSTextField }) where !field.isHidden {
@@ -145,5 +146,68 @@ import Testing
             }
         }
         #expect(MissionTabStrip.cardSize(stripHeight: 1000).height == 168)
+    }
+
+    @Test func updatesAndPreferenceWritesWaitUntilResizeEnds() throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let key = "mission-tab-preview-height"
+        let expandedKey = "mission-tab-last-expanded-height"
+        let saved = defaults.object(forKey: key)
+        let savedExpanded = defaults.object(forKey: expandedKey)
+        defer {
+            defaults.set(saved, forKey: key)
+            defaults.set(savedExpanded, forKey: expandedKey)
+        }
+        defaults.set(118, forKey: key)
+        let strip = MissionTabStrip()
+        let host = Host()
+        strip.refresh(host: host)
+        strip.frame.size = CGSize(width: 840, height: 118)
+        strip.layoutSubtreeIfNeeded()
+        let edge = try #require(strip.hitTest(NSPoint(x: 200, y: 3)))
+        func event(_ type: NSEvent.EventType, y: CGFloat) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 200, y: y), modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        edge.mouseDown(with: try event(.leftMouseDown, y: 60))
+        edge.mouseDragged(with: try event(.leftMouseDragged, y: 48))
+        host.tabs[0] = .init(id: 10, title: "Updated", subtitle: "", symbol: "folder", picture: nil,
+                             isSelected: true, isPinned: false)
+        strip.refresh(host: host)
+        #expect(defaults.integer(forKey: key) == 118)
+        #expect(host.refreshes == 0)
+        #expect(buttons(strip).contains { $0.toolTip == "Lake" })
+        edge.mouseUp(with: try event(.leftMouseUp, y: 48))
+        #expect(defaults.integer(forKey: key) == 130)
+        #expect(host.refreshes == 1)
+        strip.refresh(host: host)
+        #expect(buttons(strip).contains { $0.toolTip == "Updated" })
+    }
+
+    @Test func compactTabsRetainTheirWidthAndAccessibleControls() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let host = Host()
+        host.tabs[0] = .init(id: 10, title: "Lake", subtitle: "42 photos", symbol: "folder",
+                             picture: nil, isSelected: true, isPinned: true)
+        strip.refresh(host: host)
+        let chip = try #require(buttons(strip).first { $0.toolTip == "Unpin Tab" }?.superview)
+        strip.frame.size = CGSize(width: 1000, height: MissionTabStrip.compactHeight)
+        strip.layoutSubtreeIfNeeded()
+        let compactWidth = chip.frame.width
+        let artwork = try #require(chip.subviews.first)
+        #expect(artwork.isHidden)
+        #expect(chip.bounds.height == 28)
+        #expect((strip.layer?.backgroundColor?.alpha ?? 0) == 0)
+        let label = try #require(chip.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(!label.isHidden && chip.bounds.contains(label.frame))
+        for control in buttons(chip) where control.toolTip == "Unpin Tab" || control.toolTip == "Close Tab" {
+            #expect(!label.frame.intersects(control.frame))
+        }
+        strip.frame.size.height = 186
+        strip.layoutSubtreeIfNeeded()
+        #expect(chip.frame.width == compactWidth)
+        #expect(!artwork.isHidden)
     }
 }

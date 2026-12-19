@@ -22,40 +22,115 @@ import HomeScreenModel
 /// The strip reflects the tab order supplied by the window coordinator.
 @MainActor public final class MissionTabStrip: NSView {
     private static let key = "mission-tab-preview-height"
-    public static let cardHeightRange: ClosedRange<CGFloat> = 64...168
+    private static let expandedKey = "mission-tab-last-expanded-height"
+    private static let defaultHeight: CGFloat = 118
+    public static let cardHeightRange: ClosedRange<CGFloat> = 28...168
+    public static let compactHeight: CGFloat = cardHeightRange.lowerBound + 18
     private static func clamped(_ proposed: CGFloat) -> CGFloat {
         min(cardHeightRange.upperBound + 18, max(cardHeightRange.lowerBound + 18, proposed.rounded()))
     }
     public static func cardSize(stripHeight: CGFloat) -> CGSize {
         let h = clamped(stripHeight) - 18
-        return CGSize(width: (2.42 * h).rounded(), height: h)
+        return CGSize(width: 242, height: h)
     }
     public static var height: CGFloat {
         let saved = UserDefaults.standard.integer(forKey: key)
-        return clamped(saved == 0 ? 118 : CGFloat(saved))
+        return clamped(saved == 0 ? defaultHeight : CGFloat(saved))
     }
     public var onHeight: ((CGFloat) -> Void)?
+    /// A host can cap live resize to a cadence that fits its native chrome layout.
+    public var maximumResizeFrameRate: Float?
     private lazy var resizeEdge = ResizeEdge(strip: self)
-    private var displayedHeight = MissionTabStrip.height
+    public private(set) var displayedHeight = MissionTabStrip.height
+    private var resizing = false
+    private var pendingHeight: CGFloat?
+    private var resizeLink: CADisplayLink?
+    private var refreshAfterResize = false
 
     @discardableResult
-    private func resizeTabs(to proposedHeight: CGFloat) -> Bool {
+    private func displayHeight(_ proposedHeight: CGFloat) -> Bool {
         let height = Self.clamped(proposedHeight)
         guard height != displayedHeight else { return false }
-        UserDefaults.standard.set(Int(height), forKey: Self.key)
-        updateHeight()
+        displayedHeight = height
+        invalidateIntrinsicContentSize()
+        onHeight?(height)
+        needsLayout = true
+        return true
+    }
+
+    private func beginResize() { resizing = true }
+
+    private func finishResize() {
+        guard resizing else { return }
+        flushResizeFrame()
+        resizeLink?.invalidate()
+        resizeLink = nil
+        resizing = false
+        let saved = saveHeight()
+        if refreshAfterResize, !saved { host?.scheduleTabRefresh() }
+        refreshAfterResize = false
+    }
+
+    /// A drag may deliver several mouse events per display frame. Only the newest
+    /// proposed height needs a native titlebar layout. Pause when there is no input.
+    @objc private func tickResize(_ link: CADisplayLink) { flushResizeFrame() }
+
+    private func flushResizeFrame() {
+        resizeLink?.isPaused = true
+        guard let height = pendingHeight else { return }
+        pendingHeight = nil
+        displayHeight(height)
+    }
+
+    @discardableResult
+    private func saveHeight() -> Bool {
+        let previous = Self.height
+        guard displayedHeight != previous else { return false }
+        let defaults = UserDefaults.standard
+        if displayedHeight > Self.compactHeight {
+            defaults.set(Int(displayedHeight), forKey: Self.expandedKey)
+        } else if previous > Self.compactHeight {
+            defaults.set(Int(previous), forKey: Self.expandedKey)
+        }
+        defaults.set(Int(displayedHeight), forKey: Self.key)
         host?.scheduleTabRefresh()
         return true
     }
 
+    private func togglePreviewHeight() {
+        if displayedHeight == Self.compactHeight {
+            let saved = CGFloat(UserDefaults.standard.integer(forKey: Self.expandedKey))
+            resizeTabs(to: saved > Self.compactHeight ? saved : Self.defaultHeight)
+        } else {
+            resizeTabs(to: Self.compactHeight)
+        }
+    }
+
+    @discardableResult
+    private func resizeTabs(to proposedHeight: CGFloat) -> Bool {
+        let height = Self.clamped(proposedHeight)
+        if resizing, window?.isVisible == true {
+            guard height != (pendingHeight ?? displayedHeight) else { return false }
+            pendingHeight = height
+            if resizeLink == nil {
+                let link = displayLink(target: self, selector: #selector(tickResize(_:)))
+                if let rate = maximumResizeFrameRate {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+                }
+                link.add(to: .main, forMode: .common)
+                resizeLink = link
+            }
+            resizeLink?.isPaused = false
+            return true
+        }
+        guard displayHeight(height) else { return false }
+        if !resizing { saveHeight() }
+        return true
+    }
+
     private func updateHeight() {
-        let height = Self.height
-        guard displayedHeight != height else { return }
-        displayedHeight = height
-        invalidateIntrinsicContentSize()
-        tabToReveal = selected
-        onHeight?(height)
-        needsLayout = true
+        guard !resizing else { return }
+        displayHeight(Self.height)
     }
 
     public struct Tab {
@@ -98,7 +173,6 @@ import HomeScreenModel
     public init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
         scroller.automaticallyAdjustsContentInsets = false
@@ -134,22 +208,18 @@ import HomeScreenModel
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(pinchOverview(_:))))
     }
 
-    public override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        }
-    }
-
     public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height) }
+    public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: displayedHeight) }
 
     public func refresh(host: any MissionTabHost) {
-        updateHeight()
         if self.host !== host { pinToReveal = nil }
         self.host = host
         observeNativeGroup(host.window?.tabGroup)
+        // A thumbnail may arrive during a resize. Keep the current artwork and
+        // card membership for the gesture, then apply the current model once.
+        if resizing { refreshAfterResize = true; return }
+        updateHeight()
         apply(host.tabs)
     }
 
@@ -198,16 +268,17 @@ import HomeScreenModel
         super.layout()
         let gap: CGFloat = bounds.width < 835 ? 4 : 8
         let outer: CGFloat = gap == 4 ? 5 : 13
-        let cardHeight = max(40, bounds.height - 18)
-        let y = (bounds.height - 45) / 2
-        previous.frame = NSRect(x: outer, y: y, width: 25, height: 45)
+        let cardHeight = max(Self.cardHeightRange.lowerBound, bounds.height - 18)
+        let arrowHeight = min(45, cardHeight)
+        let arrowY = (bounds.height - arrowHeight) / 2
+        previous.frame = NSRect(x: outer, y: arrowY, width: 25, height: arrowHeight)
         let overviewWidth: CGFloat = bounds.width < 365 ? 36 : 54
-        overview.frame = NSRect(x: bounds.width - outer - overviewWidth, y: y + 3.5, width: overviewWidth, height: 38)
-
-        next.frame = NSRect(x: overview.frame.minX - gap - 25, y: y, width: 25, height: 45)
-        // Keep the hit target close to the visible 36 pt grip, including on wide windows.
-        let gripWidth = min(bounds.width, 56)
-        resizeEdge.frame = NSRect(x: floor(bounds.midX - gripWidth / 2), y: bounds.minY, width: gripWidth, height: 6)
+        let overviewHeight = min(38, cardHeight)
+        overview.frame = NSRect(x: bounds.width - outer - overviewWidth, y: (bounds.height - overviewHeight) / 2,
+                                width: overviewWidth, height: overviewHeight)
+        next.frame = NSRect(x: overview.frame.minX - gap - 25, y: arrowY, width: 25, height: arrowHeight)
+        // The 9 pt margin below the cards is the resize target across the entire strip.
+        resizeEdge.frame = NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 8)
         scroller.frame = NSRect(x: previous.frame.maxX + gap, y: floor((bounds.height - cardHeight) / 2),
                                 width: max(0, next.frame.minX - previous.frame.maxX - gap * 2), height: cardHeight)
         let desired = Self.cardSize(stripHeight: bounds.height).width
@@ -384,12 +455,17 @@ import HomeScreenModel
         private weak var strip: MissionTabStrip?
         private var pointer: MissionResizeCursor?
         private var dragStart: (y: CGFloat, height: CGFloat)?
+        private var hovered = false
 
         init(strip: MissionTabStrip) {
             self.strip = strip
             super.init(frame: .zero)
             pointer = MissionResizeCursor(grip: self, cursor: .resizeUpDown)
-            toolTip = "Drag to Resize Tabs"
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited], owner: self))
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResigned(_:)),
+                                                   name: NSWindow.didResignKeyNotification, object: nil)
+            toolTip = "Drag to Resize Tabs · Double-click to Collapse or Expand"
             setAccessibilityElement(true)
             setAccessibilityRole(.slider)
             setAccessibilityLabel("Tab Preview Size")
@@ -398,9 +474,28 @@ import HomeScreenModel
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
         override func draw(_ dirtyRect: NSRect) {
-            let grip = NSRect(x: floor(bounds.midX - 18), y: bounds.minY + 2, width: 36, height: 2)
-            MissionTabStrip.ink(85, 94, 111).setFill()
-            NSBezierPath(roundedRect: grip, xRadius: 1, yRadius: 1).fill()
+            guard hovered || dragStart != nil else { return }
+            NSColor.controlAccentColor.withAlphaComponent(dragStart == nil ? 0.55 : 0.9).setFill()
+            let inset: CGFloat = 10
+            let line = NSRect(x: bounds.minX + inset, y: bounds.midY - 0.75,
+                              width: max(0, bounds.width - 2 * inset), height: 1.5)
+            NSBezierPath(roundedRect: line, xRadius: 0.75, yRadius: 0.75).fill()
+        }
+
+        override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+        override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+        @objc private func windowResigned(_ note: Notification) {
+            guard let resigned = note.object as? NSWindow, resigned === window else { return }
+            cancelDrag()
+        }
+
+        private func cancelDrag() {
+            pointer?.cancel()
+            if dragStart != nil { strip?.finishResize() }
+            dragStart = nil
+            hovered = false
+            needsDisplay = true
         }
 
         override var acceptsFirstResponder: Bool { true }
@@ -408,8 +503,15 @@ import HomeScreenModel
 
         override func mouseDown(with event: NSEvent) {
             guard let strip else { return }
+            if event.clickCount == 2 {
+                strip.togglePreviewHeight()
+                NSAccessibility.post(element: self, notification: .valueChanged)
+                return
+            }
             pointer?.begin(event)
+            strip.beginResize()
             dragStart = (event.locationInWindow.y, strip.displayedHeight)
+            needsDisplay = true
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -422,24 +524,29 @@ import HomeScreenModel
             guard let dragStart else { return }
             self.dragStart = nil
             pointer?.end(event)
+            strip?.finishResize()
+            needsDisplay = true
             if strip?.displayedHeight != dragStart.height {
                 NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
-            pointer?.cancel()
-            dragStart = nil
+            cancelDrag()
             super.viewWillMove(toWindow: newWindow)
         }
 
         override func viewDidHide() {
-            pointer?.cancel()
-            dragStart = nil
+            cancelDrag()
             super.viewDidHide()
         }
 
         override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+        override func insertNewline(_ sender: Any?) {
+            strip?.togglePreviewHeight()
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+        override func cancelOperation(_ sender: Any?) { cancelDrag() }
         override func moveUp(_ sender: Any?) { _ = adjust(by: 1) }
         override func moveDown(_ sender: Any?) { _ = adjust(by: -1) }
         override func accessibilityValue() -> Any? { strip.map { Int($0.displayedHeight) } }
@@ -621,7 +728,7 @@ import HomeScreenModel
         }
         artwork.setAccessibilityElement(false)
         title.textColor = .white
-        title.cell?.wraps = true
+        title.cell?.wraps = false
         title.cell?.truncatesLastVisibleLine = true
         for control in [pin, close] {
             control.wantsLayer = true
@@ -652,27 +759,34 @@ import HomeScreenModel
 
     override func layout() {
         super.layout()
+        let height = bounds.height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         artwork.frame = bounds
         pick.frame = bounds
-        let compact = bounds.height < 98
-        let side: CGFloat = compact ? 24 : 28
-        let y = bounds.height - side - 7
-        pin.frame = NSRect(x: 7, y: y, width: side, height: side)
-        close.frame = NSRect(x: bounds.width - side - 7, y: y, width: side, height: side)
+
+        // Keep the controls and caption typography fixed. In compact mode the
+        // caption has its own space between the two buttons; on expansion the
+        // artwork fades in and the caption gains room without line remeasurement.
+        let side: CGFloat = 24
+        let buttonY = max(2, height - side - 4)
+        pin.frame = NSRect(x: 7, y: buttonY, width: side, height: side)
+        close.frame = NSRect(x: bounds.width - side - 7, y: buttonY, width: side, height: side)
         pin.layer?.cornerRadius = side / 2
         close.layer?.cornerRadius = side / 2
-        let captionX = artwork.captionX
-        let width = max(1, bounds.width - captionX - 13)
-        subtitle.isHidden = compact || subtitle.stringValue.isEmpty
-        subtitle.frame = NSRect(x: captionX, y: 8, width: width, height: 15)
-        let bottom: CGFloat = compact ? 6 : (subtitle.isHidden ? 9 : 25)
-        let lines = compact ? 1 : 2
-        let font = NSFont.systemFont(ofSize: compact ? 13 : 14, weight: .semibold)
-        if title.font != font { title.font = font }
-        if title.maximumNumberOfLines != lines { title.maximumNumberOfLines = lines }
-        title.lineBreakMode = compact ? .byTruncatingTail : .byWordWrapping
-        let used = ceil(title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 38)).height ?? 18)
-        title.frame = NSRect(x: captionX, y: bottom, width: width, height: min(y - bottom, max(18, used)))
+        let preview = min(1, max(0, (height - 28) / 36))
+        artwork.alphaValue = preview
+        artwork.isHidden = preview == 0
+        let room = min(1, max(0, (height - 64) / 14))
+        let edge = 36 - 23 * room
+        let captionX = max(edge, artwork.captionX)
+        let width = max(1, bounds.width - captionX - edge)
+        let detail = subtitle.stringValue.isEmpty ? 0 : min(1, max(0, (height - 48) / 16))
+        subtitle.isHidden = detail == 0
+        subtitle.alphaValue = detail
+        subtitle.frame = NSRect(x: captionX, y: 5, width: width, height: 14)
+        title.frame = NSRect(x: captionX, y: 6 + 14 * detail, width: width, height: 17)
     }
 
     private var hover: NSTrackingArea?
@@ -743,8 +857,12 @@ import HomeScreenModel
 
     var captionX: CGFloat {
         // Keep enough text width to move the caption into the empty side of a portrait.
-        let remaining = bounds.width - pictureWidth
-        return remaining >= 96 ? pictureWidth + 9 : 13
+        // Decide the portrait's caption arrangement at maximum height so
+        // dragging never switches it abruptly between side and overlay.
+        guard let picture, symbol != "folder" else { return 13 }
+        let ratio = CGFloat(picture.width) / CGFloat(picture.height)
+        let maximumArtwork = min(bounds.width, MissionTabStrip.cardHeightRange.upperBound * ratio / 0.85)
+        return bounds.width - maximumArtwork >= 96 ? pictureWidth + 9 : 13
     }
 
     func update(picture: CGImage?, symbol: String) {
