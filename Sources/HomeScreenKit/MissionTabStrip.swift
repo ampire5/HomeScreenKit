@@ -22,9 +22,17 @@ import HomeScreenModel
 /// The strip reflects the tab order supplied by the window coordinator.
 @MainActor public final class MissionTabStrip: NSView {
     private static let key = "mission-tab-preview-height"
+    public static let cardHeightRange: ClosedRange<CGFloat> = 64...168
+    private static func clamped(_ proposed: CGFloat) -> CGFloat {
+        min(cardHeightRange.upperBound + 18, max(cardHeightRange.lowerBound + 18, proposed.rounded()))
+    }
+    public static func cardSize(stripHeight: CGFloat) -> CGSize {
+        let h = clamped(stripHeight) - 18
+        return CGSize(width: min(324, max(191, (130 + 1.12 * h).rounded())), height: h)
+    }
     public static var height: CGFloat {
         let saved = UserDefaults.standard.integer(forKey: key)
-        return CGFloat(saved == 0 ? 63 : min(100, max(54, saved)))
+        return clamped(saved == 0 ? 118 : CGFloat(saved))
     }
     public var onHeight: ((CGFloat) -> Void)?
     private lazy var resizeEdge = ResizeEdge(strip: self)
@@ -32,7 +40,7 @@ import HomeScreenModel
 
     @discardableResult
     private func resizeTabs(to proposedHeight: CGFloat) -> Bool {
-        let height = min(100, max(54, proposedHeight.rounded()))
+        let height = Self.clamped(proposedHeight)
         guard height != displayedHeight else { return false }
         UserDefaults.standard.set(Int(height), forKey: Self.key)
         updateHeight()
@@ -195,7 +203,7 @@ import HomeScreenModel
         resizeEdge.frame = NSRect(x: floor(bounds.midX - gripWidth / 2), y: bounds.minY, width: gripWidth, height: 6)
         scroller.frame = NSRect(x: previous.frame.maxX + gap, y: floor((bounds.height - cardHeight) / 2),
                                 width: max(0, next.frame.minX - previous.frame.maxX - gap * 2), height: cardHeight)
-        let desired = min(208, max(154, (bounds.width * 0.19).rounded())) + (cardHeight - 45) * 1.5
+        let desired = Self.cardSize(stripHeight: bounds.height).width
         let width = min(max(145, scroller.contentView.bounds.width - 52), desired.rounded())
         var x: CGFloat = 0
         var pinned = false
@@ -590,10 +598,12 @@ import HomeScreenModel
     init(id: Int, target: MissionTabStrip) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
         layer?.borderWidth = 1
         artwork.wantsLayer = true
-        artwork.layer?.cornerRadius = 5
+        artwork.layer?.cornerRadius = 11
         artwork.layer?.masksToBounds = true
         for (field, font) in [(title, NSFont.systemFont(ofSize: 13, weight: .semibold)),
                               (subtitle, NSFont.systemFont(ofSize: 11))] {
@@ -603,6 +613,17 @@ import HomeScreenModel
             field.setAccessibilityElement(false)
         }
         artwork.setAccessibilityElement(false)
+        title.textColor = .white
+        title.cell?.wraps = true
+        title.cell?.truncatesLastVisibleLine = true
+        for control in [pin, close] {
+            control.wantsLayer = true
+            control.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
+            control.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            control.layer?.borderWidth = 0.5
+            control.contentTintColor = .white
+            control.imageScaling = .scaleProportionallyDown
+        }
         addSubview(artwork)
         addSubview(title)
         addSubview(subtitle)
@@ -624,18 +645,26 @@ import HomeScreenModel
 
     override func layout() {
         super.layout()
-        let height = bounds.height - 10
-        let width = min((height * 1.4).rounded(), max(40, bounds.width - 94))
-        artwork.frame = NSRect(x: 5, y: 5, width: width, height: height)
-        subtitle.isHidden = subtitle.stringValue.isEmpty
-        let mid = floor(bounds.midY)
-        let textX = artwork.frame.maxX + 7
-        let textWidth = max(0, bounds.width - textX - 21)
-        title.frame = NSRect(x: textX, y: subtitle.isHidden ? mid - 8 : mid, width: textWidth, height: 16)
-        subtitle.frame = NSRect(x: textX, y: mid - 15, width: textWidth, height: 14)
+        artwork.frame = bounds
         pick.frame = bounds
-        pin.frame = NSRect(x: bounds.width - 20, y: close.isHidden ? mid - 9 : mid, width: 19, height: 19)
-        close.frame = NSRect(x: bounds.width - 20, y: mid - 19, width: 19, height: 19)
+        let compact = bounds.height < 98
+        let side: CGFloat = compact ? 24 : 28
+        let y = bounds.height - side - 7
+        pin.frame = NSRect(x: 7, y: y, width: side, height: side)
+        close.frame = NSRect(x: bounds.width - side - 7, y: y, width: side, height: side)
+        pin.layer?.cornerRadius = side / 2
+        close.layer?.cornerRadius = side / 2
+        let width = max(1, bounds.width - 26)
+        subtitle.isHidden = compact || subtitle.stringValue.isEmpty
+        subtitle.frame = NSRect(x: 13, y: 8, width: width, height: 15)
+        let bottom: CGFloat = compact ? 6 : (subtitle.isHidden ? 9 : 25)
+        let lines = compact ? 1 : 2
+        let font = NSFont.systemFont(ofSize: compact ? 13 : 14, weight: .semibold)
+        if title.font != font { title.font = font }
+        if title.maximumNumberOfLines != lines { title.maximumNumberOfLines = lines }
+        title.lineBreakMode = compact ? .byTruncatingTail : .byWordWrapping
+        let used = ceil(title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 38)).height ?? 18)
+        title.frame = NSRect(x: 13, y: bottom, width: width, height: min(y - bottom, max(18, used)))
     }
 
     private var hover: NSTrackingArea?
@@ -650,9 +679,8 @@ import HomeScreenModel
     override func mouseEntered(with event: NSEvent) { hovered = true; updateActions() }
     override func mouseExited(with event: NSEvent) { hovered = false; updateActions() }
     private func updateActions() {
-        let opacity: CGFloat = hovered || pinned || chipState?.selected == true ? 1 : 0
-        pin.alphaValue = opacity
-        close.alphaValue = opacity
+        pin.alphaValue = hovered || pinned ? 1 : 0
+        close.alphaValue = hovered ? 1 : 0
     }
 
     func apply(_ tab: MissionTabStrip.Tab, canClose: Bool) {
@@ -674,12 +702,13 @@ import HomeScreenModel
             chipState = (tab.isSelected, tab.isPinned, canClose)
             let ink = MissionTabStrip.ink
             layer?.backgroundColor = (tab.isSelected ? ink(40, 56, 76) : ink(36, 38, 45)).cgColor
-            layer?.borderColor = (tab.isSelected ? ink(128, 180, 236) : ink(54, 57, 68)).cgColor
-            title.textColor = tab.isSelected ? ink(208, 230, 255) : ink(233, 236, 244)
-            subtitle.textColor = tab.isSelected ? ink(165, 194, 225) : ink(171, 178, 191)
+            layer?.borderColor = (tab.isSelected ? ink(155, 208, 255) : NSColor.white.withAlphaComponent(0.15)).cgColor
+            layer?.borderWidth = tab.isSelected ? 2 : 1
+            title.textColor = .white
+            subtitle.textColor = tab.isSelected ? ink(165, 194, 225) : ink(220, 226, 235)
             pick.setAccessibilityValue(tab.isSelected ? 1 : 0)
             pin.image = NSImage(systemSymbolName: tab.isPinned ? "pin.fill" : "pin", accessibilityDescription: nil)
-            pin.contentTintColor = tab.isPinned ? .systemOrange : ink(155, 169, 185)
+            pin.contentTintColor = tab.isPinned ? ink(255, 191, 115) : .white
             let label = tab.isPinned ? "Unpin Tab" : "Pin Tab"
             pin.toolTip = label
             pin.setAccessibilityLabel(label)
@@ -693,12 +722,18 @@ import HomeScreenModel
 @MainActor private final class ArtworkView: NSView {
     private let icon = NSImageView(frame: .zero)
     private let raster = CALayer()
+    private let shade = CAGradientLayer()
 
     func update(picture: CGImage?, symbol: String) {
         if raster.superlayer == nil {
             layer?.backgroundColor = MissionTabStrip.ink(37, 49, 64).cgColor
             raster.contentsGravity = .resizeAspectFill
             layer?.addSublayer(raster)
+            shade.startPoint = CGPoint(x: 0.5, y: 1)
+            shade.endPoint = CGPoint(x: 0.5, y: 0)
+            shade.locations = [0, 0.42, 0.72, 1]
+            shade.colors = [0.04, 0.18, 0.69, 0.96].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
+            layer?.addSublayer(shade)
             icon.imageScaling = .scaleNone
             icon.contentTintColor = MissionTabStrip.ink(139, 190, 248)
             icon.setAccessibilityElement(false)
@@ -717,8 +752,9 @@ import HomeScreenModel
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         raster.frame = bounds
+        shade.frame = bounds
         CATransaction.commit()
-        icon.frame = bounds
+        icon.frame = NSRect(x: bounds.midX - 11, y: bounds.height - 31, width: 22, height: 22)
     }
 }
 

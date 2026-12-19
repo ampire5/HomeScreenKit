@@ -81,4 +81,32 @@ import Testing
         #expect(observed == nil)
         #expect(first.actions.isEmpty)
     }
+
+    @Test func fullBleedTabsAtAllHeights() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let host = Host()
+        host.tabs[0] = .init(id: 10, title: "Autumn in the valley and a long walk along the mountain ridge", subtitle: "42 photos", symbol: "folder", picture: nil, isSelected: true, isPinned: true)
+        strip.refresh(host: host)
+        let pin = try #require(buttons(strip).first { $0.tag == 10 && $0.toolTip == "Unpin Tab" })
+        let close = try #require(buttons(strip).first { $0.tag == 10 && $0.toolTip == "Close Tab" })
+        let chip = try #require(pin.superview)
+        for h: CGFloat in [64, 100, 168, 64] {
+            strip.frame = NSRect(x: 0, y: 0, width: 1140, height: h + 18)
+            strip.layoutSubtreeIfNeeded()
+            let artwork = try #require(chip.subviews.first)
+            #expect(chip.frame.size == MissionTabStrip.cardSize(stripHeight: h + 18))
+            #expect(artwork.frame == chip.bounds)
+            #expect(pin.frame.midY == close.frame.midY)
+            #expect(pin.frame.minX < 10 && close.frame.maxX > chip.bounds.width - 10)
+            #expect(pin.alphaValue == 1)
+            #expect(close.alphaValue == 0)
+            for text in chip.subviews.compactMap({ $0 as? NSTextField }) where !text.isHidden {
+                #expect(chip.bounds.contains(text.frame))
+                #expect(!text.frame.intersects(pin.frame))
+                #expect(!text.frame.intersects(close.frame))
+            }
+        }
+        #expect(MissionTabStrip.cardSize(stripHeight: 1000).height == 168)
+    }
 }

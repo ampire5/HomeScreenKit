@@ -245,6 +245,10 @@ owner forwards drag begin, end and cancellation. Exiting restores the arrow
 only if the grip still owns the displayed resize cursor and no drag is active.
 MissionTitleTests in Loupe exercises both tab and sidebar grip sizes.
 
+MissionTabStrip lays artwork across the full chip, with a bottom gradient for
+the title and separate corner buttons. Card height ranges from 64 to 168 points.
+The strip reserves another 18 points for margins and the resize grip. Hosts
+can use cardSize(stripHeight:) when preparing previews.
 MissionTabStrip preserves manual scrolling on a background update. AppKit
 periodic drag updates scroll the strip near its edges while dragging. A valid
 drop uses the same pinned boundary for the marker and the final insertion.
