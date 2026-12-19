@@ -395,3 +395,8 @@ its own bounded decoder and cache.
 The test checks delayed image delivery, offscreen keyboard selection, opening
 by identity, grid appearance and sidebar focus after hiding. It does not load
 a video or require an application-specific session or window registry.
+
+MissionNavigationBar.makeWindowToolbar() provides native AppKit toolbar items to a
+window that owns its toolbar. The header itself becomes the path and filter item.
+The host retains the bar and switches the item source on browser entry and exit.
+Standalone hosts keep the embedded title row. See MissionNavigationBarTests.

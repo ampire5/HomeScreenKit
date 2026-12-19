@@ -3,6 +3,11 @@ import HomeScreenModel
 
 /// A retained title row for hosts that draw a tab strip and reserve their own chrome.
 public final class MissionNavigationBar: NSVisualEffectView {
+    private var inToolbar = false
+    private weak var historyGroup: NSToolbarItemGroup?
+    private weak var sidebarGroup: NSToolbarItemGroup?
+    private weak var filterItem: NSToolbarItem?
+    private weak var optionsItem: NSMenuToolbarItem?
     private weak var home: HomeView?
     private let brand = NSTextField(labelWithString: "Loupe")
     private let sidebar = button("sidebar.left", "Toggle Sidebar")
@@ -188,6 +193,8 @@ public final class MissionNavigationBar: NSVisualEffectView {
     public func updateSidebar(_ sidebarVisible: Bool) {
         sidebar.setAccessibilityValue(sidebarVisible ? 1 : 0)
         sidebar.state = sidebarVisible ? .on : .off
+        sidebarGroup?.setSelected(sidebarVisible, at: 0)
+        syncToolbarItems()
     }
 
     private static func button(_ symbol: String, _ label: String) -> NSButton {
@@ -206,7 +213,12 @@ public final class MissionNavigationBar: NSVisualEffectView {
         return b
     }
 
+    public override var intrinsicContentSize: NSSize {
+        inToolbar ? NSSize(width: NSView.noIntrinsicMetric, height: 32) : super.intrinsicContentSize
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
+        guard !inToolbar else { return }
         super.draw(dirtyRect)
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
@@ -215,6 +227,13 @@ public final class MissionNavigationBar: NSVisualEffectView {
     public override func layout() {
         super.layout()
         let w = bounds.width
+        if inToolbar {
+            field.isHidden = !allowsNameFilter || !showsGridControls || (!filtering && field.stringValue.isEmpty)
+            let width = field.isHidden ? 0 : min(210, w)
+            field.frame = NSRect(x: w - width, y: (bounds.height - 28) / 2, width: width, height: 28)
+            layoutPath(left: 0, right: w - width, centerOffset: (bounds.height - 48) / 2)
+            return
+        }
         let narrow = w < 600
         let captions = toolbarStyle == "B" && w > 800
         updateButtonCaptions(captions)
@@ -250,6 +269,11 @@ public final class MissionNavigationBar: NSVisualEffectView {
             field.frame = NSRect(x: right - width, y: 10 + centerOffset, width: width, height: 28)
             right -= width + 6
         } else { back.isHidden = false; forward.isHidden = false }
+        layoutPath(left: left, right: right, centerOffset: centerOffset)
+    }
+
+    private func layoutPath(left start: CGFloat, right: CGFloat, centerOffset: CGFloat) {
+        var left = start
         var available = max(0, right - left - 6)
         let separatorWidth: CGFloat = 18
         var widths = [CGFloat](repeating: 0, count: path.count)
@@ -431,7 +455,8 @@ public final class MissionNavigationBar: NSVisualEffectView {
         popover.behavior = .transient
         popover.contentViewController = controller
         progressPopover = popover
-        popover.show(relativeTo: options.bounds, of: options, preferredEdge: .minY)
+        let anchor: NSView = inToolbar ? self : options
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
     public func closeProgressPopover() {
@@ -468,5 +493,117 @@ extension MissionNavigationBar: NSSearchFieldDelegate {
         updateFilterText()
         dismissFilter()
         return true
+    }
+}
+
+// The window owns the installed toolbar. Its delegate borrows these items when
+// switching to File View, preserving the path, search editor and menu actions.
+extension MissionNavigationBar: NSToolbarDelegate, NSMenuDelegate {
+    public func makeWindowToolbar() -> NSToolbar {
+        precondition(!inToolbar && superview == nil)
+        inToolbar = true
+        for view in [brand, sidebar, back, forward, up, start, open, options, find, settings] {
+            view.removeFromSuperview()
+        }
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.init(1), for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 16384)
+        ])
+        invalidateIntrinsicContentSize()
+        let bar = NSToolbar(identifier: "file.navigation")
+        bar.delegate = self
+        return bar
+    }
+
+    private static var identifiers: [NSToolbarItem.Identifier] {
+        ["sidebar", "history", "path", "filter", "start", "open", "options", "settings"]
+            .map { NSToolbarItem.Identifier("file.navigation." + $0) }
+    }
+
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.identifiers }
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.identifiers }
+
+    public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                        willBeInsertedIntoToolbar insert: Bool) -> NSToolbarItem? {
+        guard let index = Self.identifiers.firstIndex(of: id) else { return nil }
+        let labels = ["Sidebar", "Navigation", "Location", "Filter", "Start", "Open", "Options", "Settings"]
+        let item: NSToolbarItem
+        switch index {
+        case 0, 1:
+            let controls = index == 0 ? [sidebar] : [back, forward, up]
+            let group = NSToolbarItemGroup(itemIdentifier: id, images: controls.map { $0.image ?? NSImage() },
+                selectionMode: index == 0 ? .selectAny : .momentary,
+                labels: index == 0 ? ["Sidebar"] : ["Back", "Forward", "Up"],
+                target: self, action: #selector(groupClicked(_:)))
+            group.controlRepresentation = .expanded
+            for (part, control) in zip(group.subitems, controls) {
+                part.toolTip = control.toolTip
+                part.autovalidates = false
+            }
+            if index == 0 {
+                sidebarGroup = group
+                group.setSelected(sidebar.state == .on, at: 0)
+            } else { historyGroup = group }
+            item = group
+        case 2:
+            item = NSToolbarItem(itemIdentifier: id)
+            item.isBordered = false
+            item.visibilityPriority = .user
+            item.view = self
+        case 6:
+            let menu = NSMenuToolbarItem(itemIdentifier: id)
+            menu.image = options.image
+            menu.menu = NSMenu()
+            menu.menu.delegate = self
+            menu.showsIndicator = true
+            optionsItem = menu
+            item = menu
+        default:
+            let control = [3:find, 4:start, 5:open, 7:settings][index]!
+            item = NSToolbarItem(itemIdentifier: id)
+            item.image = control.image
+            item.toolTip = control.toolTip
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(commandClicked(_:))
+            item.tag = control.tag
+            if index == 3 { filterItem = item }
+        }
+        item.label = labels[index]
+        item.autovalidates = false
+        syncToolbarItems()
+        return item
+    }
+
+    private func syncToolbarItems() {
+        guard inToolbar else { return }
+        if let historyGroup {
+            for (part, enabled) in zip(historyGroup.subitems, [back.isEnabled, forward.isEnabled, showsGridControls && up.isEnabled]) {
+                if part.isEnabled != enabled { part.isEnabled = enabled }
+            }
+        }
+        filterItem?.isEnabled = showsGridControls && allowsNameFilter
+        optionsItem?.isEnabled = showsGridControls && hasViewOptions
+        sidebarGroup?.isEnabled = showsGridControls
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        let fresh = optionsMenu()
+        menu.removeAllItems()
+        for item in fresh.items { fresh.removeItem(item); menu.addItem(item) }
+    }
+
+    @objc private func groupClicked(_ group: NSToolbarItemGroup) {
+        if group === sidebarGroup { performCommand(sidebar); return }
+        let buttons = [back, forward, up]
+        if buttons.indices.contains(group.selectedIndex) { performCommand(buttons[group.selectedIndex]) }
+    }
+
+    @objc private func commandClicked(_ item: NSToolbarItem) {
+        guard let control = [find, start, open, settings].first(where: { $0.tag == item.tag }) else { return }
+        performCommand(control)
     }
 }
