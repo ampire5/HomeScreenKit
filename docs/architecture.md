@@ -335,12 +335,23 @@ Standalone hosts keep the embedded title row. See MissionNavigationBarTests.
 ## Native grid
 
 HomeScreenModel owns FolderGridLayout, keyboard movement across folder and photo rows,
-NavigationPinch and the finite GridHover animation. GridMetal has no application dependency.
+NavigationPinch and the GridHover input state. GridMetal has no application dependency.
 Hosts pass a device, typography and ordered GridCell snapshots. A key identifies an image revision.
 The main-actor GridAtlas coalesces work into one serial preparation and one replaceable request.
 Each superseded continuation finishes with nil. Clearing advances the generation and discards pending
 work. The worker joins its bounded upload lanes before publishing read-only PreparedGrid resources.
 The host checks visibility and generation before accepting a frame after presentation. GridTransition
 projects hit regions and images together. The host owns the display link, selection, input events,
-listing data, image demand and opening content. MissionTabStrip.showsCaptions changes only visual
+listing data, image demand and opening content. GridAtlas.prepare can retain
+quad coverage extending outside the viewport. PreparedGrid.encode clips the
+translated result at the viewport, sampling crop and selection effects against
+the presentation time. GridScrollMotion advances within a caller-supplied
+coverage interval and records the latest actual presented offset. It pauses
+travel at the coverage limit, resumes without accumulating missed displacement,
+and retires its receipts on cancellation. GridSlideMotion supplies the
+sideways arrival curve and frame style. The same projection applies to pixels
+and hit rectangles. Hosts control visibility and update the media-demand
+window independently of the render clock. See GridScrollMotionTests,
+GridSlideMotionTests and GridTranslationTests.
+MissionTabStrip.showsCaptions changes only visual
 labels and their veil. Buttons retain their accessible names.

@@ -17,7 +17,7 @@ public struct GridCardSurface: @unchecked Sendable {
         guard let encoder=commands.makeRenderCommandEncoder(descriptor:pass) else {return false}
         let quad=[SIMD4<Float>(Float(crop.minX),Float(crop.minY),Float(crop.width),Float(crop.height)),
                   SIMD4<Float>(Float((crop.minX-frame.minX)/frame.width),Float((crop.minY-frame.minY)/frame.height),Float(crop.width/frame.width),Float(crop.height/frame.height)),
-                  SIMD4<Float>(0,0,0,opacity),SIMD4<Float>(0,0,1,1)]
+                  SIMD4<Float>(0,0,0,opacity),SIMD4<Float>(0,0,1,1), SIMD4<Float>(repeating: -1e9), SIMD4<Float>.zero]
         var size=SIMD2(Float(target.width),Float(target.height))
         encoder.setRenderPipelineState(pipeline)
         quad.withUnsafeBytes { raw in
@@ -25,6 +25,12 @@ public struct GridCardSurface: @unchecked Sendable {
             encoder.setFragmentBytes(raw.baseAddress!,length:raw.count,index:0)
         }
         encoder.setVertexBytes(&size,length:MemoryLayout.size(ofValue:size),index:1)
+        var offset = SIMD2<Float>.zero
+        var time: Float = 0
+        encoder.setVertexBytes(&offset, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
+        encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 1)
+        var presentation = SIMD2<Float>(1,1)
+        encoder.setFragmentBytes(&presentation, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
         encoder.setFragmentTexture(texture,index:0)
         encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4)
         encoder.endEncoding()

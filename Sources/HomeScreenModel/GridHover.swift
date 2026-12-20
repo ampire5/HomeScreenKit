@@ -18,6 +18,8 @@ public struct GridHover: Sendable {
         return true
     }
 
+    public var animation: (start: Double, target: CGPoint)? { animated ? (start, target) : nil }
+
     public func value(at time: Double) -> (position: CGPoint, amount: Float, animating: Bool) {
         let t = animated ? min(1, max(0, (time-start) / 0.15)) : 0
         let eased = 1 - (1-t)*(1-t)*(1-t)

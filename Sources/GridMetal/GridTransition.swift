@@ -18,8 +18,7 @@ public struct GridTransition {
     public var start:CFTimeInterval?
     public var progress:CGFloat {
         guard let start else {return 0}
-        let t=min(1,max(0,(CACurrentMediaTime()-start)/0.215))
-        return t*t*(3-2*t)
+        return GridSlideMotion.progress(elapsed: CACurrentMediaTime()-start)
     }
     public static func slot(_ i:Int,in box:CGRect)->CGRect {
         let w=box.width/3
