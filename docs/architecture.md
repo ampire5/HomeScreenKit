@@ -7,6 +7,7 @@ authority for dependencies. Applications supply media/filesystem policy; this pa
 
 | Target | Role | Entry points |
 |---|---|---|
+| GridMetal | Immutable grid frames, Metal texture cache and transitions | `Sources/GridMetal/GridAtlas.swift`, `GridTransition.swift` |
 | HomeScreenModel | Browser entries, locations, sort/filter/history and layout rules | `Sources/HomeScreenModel/BrowserEntry.swift`, `Sources/HomeScreenModel/BrowserHistory.swift` |
 | HomeScreenKit | Home/sidebar/browser UI, cards and source contract | `Sources/HomeScreenKit/HomeSource.swift`, `Sources/HomeScreenKit/HomeView.swift`, `Sources/HomeScreenKit/HomeBrowserView.swift` |
 | HomeChrome | Shared glass, palette, icons and chrome | `Sources/HomeChrome` |
@@ -330,3 +331,16 @@ MissionNavigationBar.makeWindowToolbar() provides native AppKit toolbar items to
 window that owns its toolbar. The header itself becomes the path and filter item.
 The host retains the bar and switches the item source on browser entry and exit.
 Standalone hosts keep the embedded title row. See MissionNavigationBarTests.
+
+## Native grid
+
+HomeScreenModel owns FolderGridLayout, keyboard movement across folder and photo rows,
+NavigationPinch and the finite GridHover animation. GridMetal has no application dependency.
+Hosts pass a device, typography and ordered GridCell snapshots. A key identifies an image revision.
+The main-actor GridAtlas coalesces work into one serial preparation and one replaceable request.
+Each superseded continuation finishes with nil. Clearing advances the generation and discards pending
+work. The worker joins its bounded upload lanes before publishing read-only PreparedGrid resources.
+The host checks visibility and generation before accepting a frame after presentation. GridTransition
+projects hit regions and images together. The host owns the display link, selection, input events,
+listing data, image demand and opening content. MissionTabStrip.showsCaptions changes only visual
+labels and their veil. Buttons retain their accessible names.

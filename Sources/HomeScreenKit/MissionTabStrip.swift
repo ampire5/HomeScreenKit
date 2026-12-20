@@ -21,6 +21,14 @@ import HomeScreenModel
 
 /// The strip reflects the tab order supplied by the window coordinator.
 @MainActor public final class MissionTabStrip: NSView {
+    /// Keep accessibility names and actions even when the host hides artwork captions.
+    public var showsCaptions = true {
+        didSet {
+            guard oldValue != showsCaptions else { return }
+            for chip in chips.values { chip.showsCaptions = showsCaptions }
+        }
+    }
+
     private static let key = "mission-tab-preview-height"
     private static let expandedKey = "mission-tab-last-expanded-height"
     private static let defaultHeight: CGFloat = 90
@@ -268,6 +276,7 @@ import HomeScreenModel
                 chip = existing
             } else {
                 chip = TabChip(id: tab.id, target: self)
+                chip.showsCaptions = showsCaptions
                 chips[tab.id] = chip
                 row.addSubview(chip)
             }
@@ -742,17 +751,21 @@ import HomeScreenModel
     private let close = MissionTabStrip.tool("xmark", "Close Tab")
     private var picture: CGImage?
     private var symbol: String?
+    var showsCaptions = true {
+        didSet { needsLayout = true }
+    }
     private var chipState: (selected: Bool, pinned: Bool, canClose: Bool)?
 
     init(id: Int, target: MissionTabStrip) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 14
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         artwork.wantsLayer = true
-        artwork.layer?.cornerRadius = 11
+        artwork.layer?.cornerRadius = 14
+        artwork.layer?.cornerCurve = .continuous
         artwork.layer?.masksToBounds = true
         for (field, font) in [(title, NSFont.systemFont(ofSize: 13, weight: .semibold)),
                               (subtitle, NSFont.systemFont(ofSize: 11))] {
@@ -810,7 +823,7 @@ import HomeScreenModel
         close.frame = NSRect(x: bounds.width - side - 7, y: buttonY, width: side, height: side)
         pin.layer?.cornerRadius = side / 2
         close.layer?.cornerRadius = side / 2
-        let preview = min(1, max(0, (height - 28) / 36))
+        let preview = showsCaptions ? min(1, max(0, (height - 28) / 36)) : 1
         artwork.alphaValue = preview
         artwork.isHidden = preview == 0
         // Reserve space for a pinned icon at every height. Hidden hover
@@ -820,7 +833,9 @@ import HomeScreenModel
         let captionX = inset
         let width = max(1, bounds.width - captionX - inset)
         let detail = subtitle.stringValue.isEmpty ? 0 : min(1, max(0, (height - 48) / 16))
-        subtitle.isHidden = detail == 0
+        title.isHidden = !showsCaptions
+        subtitle.isHidden = !showsCaptions || detail == 0
+        artwork.showsCaption = showsCaptions
         subtitle.alphaValue = detail
         subtitle.frame = NSRect(x: captionX, y: 5, width: width, height: 14)
         title.frame = NSRect(x: captionX, y: 6 + 14 * detail, width: width, height: 17)
@@ -863,10 +878,10 @@ import HomeScreenModel
             chipState = (tab.isSelected, tab.isPinned, canClose)
             let ink = MissionTabStrip.ink
             layer?.backgroundColor = (tab.isSelected ? ink(40, 56, 76) : ink(36, 38, 45)).cgColor
-            layer?.borderColor = (tab.isSelected ? ink(155, 208, 255) : NSColor.white.withAlphaComponent(0.15)).cgColor
-            layer?.borderWidth = tab.isSelected ? 2 : 1
+            layer?.borderColor = (tab.isSelected ? ink(63, 156, 255) : NSColor.white.withAlphaComponent(0.19)).cgColor
+            layer?.borderWidth = tab.isSelected ? 2 : 0.5
             title.textColor = .white
-            subtitle.textColor = tab.isSelected ? ink(165, 194, 225) : ink(220, 226, 235)
+            subtitle.textColor = tab.isSelected ? ink(193, 222, 255) : ink(220, 226, 235)
             pick.setAccessibilityValue(tab.isSelected ? 1 : 0)
             pin.image = NSImage(systemSymbolName: tab.isPinned ? "pin.fill" : "pin", accessibilityDescription: nil)
             pin.contentTintColor = tab.isPinned ? ink(255, 191, 115) : .white
@@ -884,6 +899,10 @@ import HomeScreenModel
     private let icon = NSImageView(frame: .zero)
     private let raster = CALayer()
     private let shade = CAGradientLayer()
+    var showsCaption: Bool {
+        get { !shade.isHidden }
+        set { shade.isHidden = !newValue }
+    }
     private var picture: CGImage?
 
     private var centered = false
@@ -918,8 +937,8 @@ import HomeScreenModel
             layer?.addSublayer(raster)
             shade.startPoint = CGPoint(x: 0.5, y: 1)
             shade.endPoint = CGPoint(x: 0.5, y: 0)
-            shade.locations = [0, 0.42, 0.82, 1]
-            shade.colors = [0, 0.02, 0.67, 0.91].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
+            shade.locations = [0, 0.29, 0.73, 1]
+            shade.colors = [0, 0.16, 0.78, 0.91].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
             layer?.addSublayer(shade)
             icon.imageScaling = .scaleNone
             icon.contentTintColor = MissionTabStrip.ink(139, 190, 248)
@@ -955,7 +974,7 @@ import HomeScreenModel
             previous?.frame = .zero
             next?.frame = .zero
         }
-        shade.frame = bounds
+        shade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(92, bounds.height))
         CATransaction.commit()
         icon.frame = NSRect(x: bounds.midX - 11, y: bounds.height - 31, width: 22, height: 22)
     }

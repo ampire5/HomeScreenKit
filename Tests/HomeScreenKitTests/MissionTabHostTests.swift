@@ -28,6 +28,23 @@ import Testing
         return view.subviews.flatMap { buttons($0) }
     }
 
+    @Test func captionsToggleWithoutLosingTabIdentity() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame = NSRect(x: 0, y: 0, width: 840, height: 90)
+        let host = Host()
+        strip.refresh(host: host)
+        strip.layoutSubtreeIfNeeded()
+        let button = try #require(buttons(strip).first { $0.toolTip == "Lake" })
+        let title = try #require(button.superview?.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Lake" })
+        for visible in [false, true] {
+            strip.showsCaptions = visible
+            strip.layoutSubtreeIfNeeded()
+            #expect(title.isHidden == !visible)
+            #expect(button.accessibilityLabel() == "Lake")
+        }
+    }
+
     @Test func backgroundMenuDoesNotSelectOrRetargetTabs() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()

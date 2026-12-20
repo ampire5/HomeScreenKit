@@ -5,6 +5,7 @@ let package = Package(
     name: "HomeScreenKit",
     platforms: [.macOS(.v26)],
     products: [
+        .library(name: "GridMetal", targets: ["GridMetal"]),
         .library(name: "SlotModel", targets: ["SlotModel"]),
         .library(name: "Slots", targets: ["Slots"]),
         .library(name: "SlotChrome", targets: ["SlotChrome"]),
@@ -15,6 +16,8 @@ let package = Package(
         .library(name: "Filmstrip", targets: ["Filmstrip"]),
     ],
     targets: [
+        .target(name: "GridMetal"),
+        .testTarget(name: "GridMetalTests", dependencies: ["GridMetal", "HomeScreenModel"]),
         .target(name: "SlotModel"),
         .target(name: "SlotChrome", dependencies: ["SlotModel", "HomeChrome"]),
         .target(name: "Slots", dependencies: ["SlotModel", "SlotChrome", "HomeChrome"]),
