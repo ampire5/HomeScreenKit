@@ -198,7 +198,8 @@ The title stays at the lower edge across aspect changes. Folder mosaics keep the
 full-bleed layout and a single portrait fits in the center. The flipped document tracks the top of
 the clip view. The host frame, strip layout and artwork update in one transaction
 with implicit actions disabled. The scrolling offset and
-artwork identity remain stable during vertical resizing. The edge records absolute
+artwork identity remain stable during vertical resizing. Vertical wheel and trackpad input over the strip scroll the
+tabs horizontally, using point deltas or the native scroll view line distance. Horizontal input keeps its direction. The edge records absolute
 screen-space pointer travel even when the fullscreen host moves, queues only the latest height for a view-bound display link, pauses
 when no motion is pending, and invalidates the link on end/cancel. The local
 `displayedHeight` is authoritative for intrinsic size and container layout while

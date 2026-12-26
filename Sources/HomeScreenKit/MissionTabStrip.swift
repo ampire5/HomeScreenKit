@@ -182,7 +182,12 @@ import HomeScreenModel
         }
     }
 
-    private let scroller = NSScrollView()
+    private final class TabScrollView: NSScrollView {
+        weak var strip: MissionTabStrip?
+        override func scrollWheel(with event: NSEvent) { strip?.scrollWheel(with: event) }
+    }
+
+    private let scroller = TabScrollView()
     // Keep the document origin at the fixed top edge when the clip height changes.
     private final class TabRow: NSView { override var isFlipped: Bool { true } }
     private let row = TabRow()
@@ -203,6 +208,7 @@ import HomeScreenModel
     public init() {
         super.init(frame: .zero)
         wantsLayer = true
+        scroller.strip = self
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
         scroller.automaticallyAdjustsContentInsets = false
@@ -434,6 +440,14 @@ import HomeScreenModel
         let visible = scroller.contentView.bounds
         previous.isEnabled = visible.minX > 1
         next.isEnabled = visible.maxX < row.bounds.width - 1
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        let x = event.scrollingDeltaX
+        let y = event.scrollingDeltaY
+        let delta = abs(x) > abs(y) ? x : y
+        let scale = event.hasPreciseScrollingDeltas ? 1 : max(1, scroller.horizontalLineScroll)
+        scroll(to: scroller.contentView.bounds.minX - delta * scale)
     }
 
     @objc private func scrollLeft() { scroll(by: -1) }

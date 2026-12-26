@@ -28,6 +28,37 @@ import Testing
         return view.subviews.flatMap { buttons($0) }
     }
 
+    @Test func wheelScrollsOverflowingTabsHorizontally() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        let host = Host()
+        host.tabs = (0..<10).map { id in
+            .init(id: id, title: "Tab \(id)", subtitle: "", symbol: "folder", picture: nil,
+                  isSelected: id == 0, isPinned: false)
+        }
+        strip.frame.size = CGSize(width: 840, height: 90)
+        strip.refresh(host: host)
+        strip.layoutSubtreeIfNeeded()
+        let scroller = try #require(strip.subviews.compactMap { $0 as? NSScrollView }.first)
+        func wheel(_ y: Int32, _ x: Int32, units: CGScrollEventUnit) throws -> NSEvent {
+            let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                                          wheel1: y, wheel2: x, wheel3: 0))
+            return try #require(NSEvent(cgEvent: cg))
+        }
+        let origin = scroller.contentView.bounds.minX
+        scroller.scrollWheel(with: try wheel(-3, 0, units: .line))
+        let wheelOrigin = scroller.contentView.bounds.minX
+        #expect(wheelOrigin > origin)
+        scroller.scrollWheel(with: try wheel(0, -30, units: .pixel))
+        let horizontalOrigin = scroller.contentView.bounds.minX
+        #expect(horizontalOrigin == wheelOrigin + 30)
+        strip.scrollWheel(with: try wheel(25, 0, units: .pixel))
+        #expect(scroller.contentView.bounds.minX == horizontalOrigin - 25)
+        strip.scrollWheel(with: try wheel(100_000, 0, units: .pixel))
+        #expect(scroller.contentView.bounds.minX == 0)
+        #expect(host.actions.isEmpty)
+    }
+
     @Test func captionsToggleWithoutLosingTabIdentity() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
