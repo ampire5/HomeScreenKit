@@ -22,8 +22,62 @@ import Testing
         controller.show(cardStyle: .list, visible: true)
         controller.showRecursive(available: true, active: true)
         controller.show(progress: .init(fraction: 0.5, text: "Preparing"))
+        controller.detailsMenu = NSMenu()
+        controller.configurePreviews([("photo", "Posters", "Posters"), ("film", "Strips", "Strips")],
+                                     selected: 0, choose: { _ in })
         controller.onHome = {}
         controller.onInspector = {}
+    }
+
+    @Test func missionGridUsesTheSameControlsAndSizingAsHome() throws {
+        let home = HomeToolbarController()
+        let modes: [MediaPresentation] = [.posters, .cover, .sheets, .strips]
+        home.detailsMenu = NSMenu()
+        home.configurePreviews(modes.map { ($0.toolbarSymbol, $0.rawValue, $0.rawValue) }, selected: 1) { _ in }
+        home.show(cardSize: 220, range: 60...960)
+        home.gridChanged = {}
+        let browserTools = HomeGridTools(browser: home)
+        browserTools.refreshBrowser()
+        let tools = HomeGridTools()
+        tools.show(active: true, folders: true, kind: .all, order: .standard, keys: [.name, .date, .size],
+                   style: .aspect, mode: .cover, size: 220, inspector: false)
+        let nav = MissionNavigationBar()
+        nav.gridTools = tools
+        let bar = nav.makeWindowToolbar()
+        for key in [HomeToolbarItem.filter, .sort, .aspect, .previews, .details, .zoom] {
+            let id = key.identifier
+            #expect(!nav.toolbarDefaultItemIdentifiers(bar).contains(id))
+            #expect(!home.toolbarDefaultItemIdentifiers(home.nsToolbar).contains(id))
+            let frameView = try #require(browserTools.groups.first { $0.identifier?.rawValue == id.rawValue })
+            let loupeView = try #require(tools.groups.first { $0.identifier?.rawValue == id.rawValue })
+            #expect(frameView.frame.size == loupeView.frame.size)
+            if [.sort, .filter, .previews].contains(key) {
+                for view in [frameView, loupeView] {
+                    let plate = try #require(view as? NSGlassEffectView)
+                    let choices = try #require(plate.contentView?.subviews.compactMap { $0 as? NSButton })
+                    #expect(choices.count >= 3 && choices.allSatisfy { $0.bezelStyle == .glass })
+                    #expect(plate.frame.height == 36)
+                }
+            }
+            let original = try #require(home.toolbar(home.nsToolbar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: false))
+            let borrowed = try #require(nav.toolbar(bar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: true))
+            #expect(type(of: original) == type(of: borrowed))
+            #expect(original.view?.intrinsicContentSize == borrowed.view?.intrinsicContentSize)
+            #expect(original.isBordered == borrowed.isBordered)
+            #expect(original.image?.size == borrowed.image?.size)
+            if let a = original.view as? NSSegmentedControl, let b = borrowed.view as? NSSegmentedControl {
+                #expect(a.segmentCount == b.segmentCount)
+                for i in 0..<a.segmentCount { #expect(a.width(forSegment: i) == b.width(forSegment: i)) }
+            }
+        }
+        let group = try #require(tools.item(HomeToolbarItem.previews.identifier) as? NSToolbarItemGroup)
+        #expect(group.selectedIndex == 1 && group.controlRepresentation == .expanded)
+        var selection: MediaPresentation?
+        tools.choose = { selection = $0 }
+        group.selectedIndex = 3
+        let action = try #require(group.action)
+        #expect(NSApp.sendAction(action, to: group.target, from: group))
+        #expect(selection == .strips)
     }
 
     private func showRecent(_ controller: HomeToolbarController) {
@@ -39,7 +93,7 @@ import Testing
         showRecent(controller)
         let window = attach(controller)
         let initial = controller.nsToolbar.items.map(\.itemIdentifier)
-        let omitted = [HomeToolbarItem.home, .history, .path, .sort, .filter, .cards, .recursive, .progress, .inspector]
+        let omitted = [HomeToolbarItem.home, .history, .path, .sort, .filter, .cards, .recursive, .progress, .previews, .details, .inspector]
         #expect(initial == HomeToolbarItem.browserOrder.filter { !omitted.map(\.identifier).contains($0) })
 
         controller.show(sort: BrowserSort(key: .date, ascending: false), keys: [.name, .date])
@@ -65,6 +119,30 @@ import Testing
         #expect(item(.cards) === cards && !cards.isHidden)
         #expect(item(.history) === history && !history.isHidden)
         withExtendedLifetime(window) {}
+    }
+
+    @Test func previewSelectionSurvivesPageAndWindowChanges() throws {
+        let controller = HomeToolbarController()
+        let window = attach(controller)
+        var clicks: [Int] = []
+        controller.configurePreviews([("photo", "Posters", "Still"), ("film", "Strips", "Frames")],
+                                     selected: 1) { clicks.append($0) }
+        let item = try #require(controller.nsToolbar.items.first {
+            $0.itemIdentifier == HomeToolbarItem.previews.identifier
+        } as? NSToolbarItemGroup)
+        #expect(item.selectedIndex == 1)
+        #expect(item.subitems.map(\.toolTip) == ["Still", "Frames"])
+        item.selectedIndex = 0
+        let action = try #require(item.action)
+        _ = NSApp.sendAction(action, to: item.target, from: item)
+        #expect(clicks == [0])
+        controller.show(controls: false)
+        #expect(item.isHidden)
+        controller.selectPreview(1)
+        controller.show(controls: true)
+        window.toolbar = nil
+        window.toolbar = controller.nsToolbar
+        #expect(!item.isHidden && item.selectedIndex == 1 && clicks == [0])
     }
 
     @Test func buildsTheBrowserLayout() {

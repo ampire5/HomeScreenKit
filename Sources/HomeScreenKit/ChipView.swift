@@ -6,7 +6,22 @@ import HomeChrome
 /// it low. Takes no clicks.
 final class ChipView: NSView {
     static let height: CGFloat = 16
-    private static let padding: CGFloat = 4
+    private var padding: CGFloat = 4
+    private var height: CGFloat = ChipView.height
+
+    func sizeForVideo(_ points: CGFloat) {
+        guard !label.centersCapHeight || label.font.pointSize != points else { return }
+        label.centersCapHeight = true
+        label.font = .monospacedDigitSystemFont(ofSize: points, weight: .semibold)
+        height = points + 8
+        padding = ceil(points / 2)
+        layer?.cornerRadius = height * 0.26
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+    func baseline(in height: CGFloat) -> CGFloat {
+        CardText.centeredBaseline(font: label.font, height: height, scale: window?.backingScaleFactor ?? 2)
+    }
     private let label = CardText()
 
     var text: String {
@@ -40,11 +55,11 @@ final class ChipView: NSView {
 
     /// The text's width and the padding either side, `height` tall.
     override var intrinsicContentSize: NSSize {
-        NSSize(width: label.textWidth + 2 * Self.padding, height: Self.height)
+        NSSize(width: label.textWidth + 2 * padding, height: height)
     }
 
     override func layout() {
         super.layout()
-        label.frame = bounds.insetBy(dx: Self.padding, dy: 0)
+        label.frame = bounds.insetBy(dx: padding, dy: 0)
     }
 }

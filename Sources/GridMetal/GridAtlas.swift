@@ -7,7 +7,8 @@ import MetalKit
 import QuartzCore
 
 public struct GridCell: Sendable {
-    public let key: String
+    public var key: String
+    public var fallbackID: String?
     public var jpeg: Data?
     public var rect: CGRect
     public var caption: CGRect
@@ -31,6 +32,8 @@ public struct GridCell: Sendable {
     public var overlay: Bool = false
     public var glassCaption: Bool = false
     public var mosaic: CGImage? = nil
+    /// Relative subrects keep a folder montage attached during scrolling and transitions.
+    public var components: [GridCell] = []
     public var photoStyle: Bool = false
     public var inlineDetail: String = ""
     public var cropAnchor: CGPoint = CGPoint(x: 0.5, y: 0.5)
@@ -98,8 +101,11 @@ public struct GridCell: Sendable {
     }
 
     /// Normalized source rectangle. Fit can extend outside the image for letterboxing.
-    func textureRegion(imageAspect: Float) -> SIMD4<Float> {
-        let ratio = Float(rect.width / rect.height) / imageAspect
+    func textureRegion(imageAspect: Float, destination: CGRect? = nil) -> SIMD4<Float> {
+        // Montage children store unit coordinates. Sampling needs the final pixel aspect.
+        let box = destination ?? rect
+        guard box.width > 0, box.height > 0, imageAspect > 0 else { return SIMD4(0, 0, 1, 1) }
+        let ratio = Float(box.width / box.height) / imageAspect
         let extent = cover ? SIMD2(min(1, ratio), min(1, 1 / ratio))
                            : SIMD2(max(1, ratio), max(1, 1 / ratio))
         let zoom = cover ? min(1, max(0, hoverAmount)) : 0
@@ -180,7 +186,7 @@ public struct PreparedGrid: @unchecked Sendable {
     public func borrow(_ key: String) -> GridCardSurface? { visibleCards[key] }
 
     @discardableResult
-    public func encode(into buffer: MTLCommandBuffer, target: MTLTexture, viewport: CGRect, fade: Double = 0, lifted: MTLTexture? = nil, background: MTLClearColor? = nil, offset: CGPoint = .zero, time: Double = CACurrentMediaTime(), contentOpacity: Float = 1, decorations: Bool = true) -> Bool {
+    public func encode(into buffer: MTLCommandBuffer, target: MTLTexture, viewport: CGRect, fade: Double = 0, lifted: MTLTexture? = nil, background: MTLClearColor? = nil, offset: CGPoint = .zero, time: Double = CACurrentMediaTime(), contentOpacity: Float = 1, decorations: Bool = true, transparent: Bool = false) -> Bool {
         guard target.pixelFormat == .bgra8Unorm_srgb else { return false }
         let clip=viewport.intersection(CGRect(x:0,y:0,width:target.width,height:target.height)).integral
         guard !clip.isEmpty, viewport.width>0, viewport.height>0 else {return false}
@@ -188,10 +194,10 @@ public struct PreparedGrid: @unchecked Sendable {
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        let grid = MTLClearColorMake(0.007, 0.0075, 0.0097, 1)
+        let grid = MTLClearColorMake(0.013, 0.013, 0.016, 1)
         let backdrop = background ?? grid
         let strength = min(1, max(0, fade))
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(
+        pass.colorAttachments[0].clearColor = transparent ? MTLClearColorMake(0, 0, 0, 0) : MTLClearColorMake(
             grid.red + (backdrop.red - grid.red) * strength,
             grid.green + (backdrop.green - grid.green) * strength,
             grid.blue + (backdrop.blue - grid.blue) * strength, 1)
@@ -310,6 +316,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
     private lazy var placeholder = device.makeTexture(descriptor: .texture2DDescriptor(
         pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
     ))
+    private var previousCovers: [String: TextureKey] = [:]
     private var entries: [TextureKey: Entry] = [:]
     private var bytes = 0
     private var frame: UInt64 = 0
@@ -329,10 +336,11 @@ private final class GridAtlasWorker: @unchecked Sendable {
     private final class Upload: @unchecked Sendable {
         let key:TextureKey
         let jpeg:Data?
+        let parts: [GridCell]
         let mosaic:CGImage?
         var ready=false
         var texture:MTLTexture?
-        init(_ key:TextureKey,_ cell:GridCell) {self.key=key;self.jpeg=cell.jpeg;self.mosaic=cell.mosaic}
+        init(_ key:TextureKey,_ cell:GridCell) {self.key=key;self.jpeg=cell.jpeg;self.mosaic=cell.mosaic;self.parts=cell.components}
     }
     private func prepare(_ cells:[GridCell]) {
         var keys: Set<TextureKey> = []
@@ -354,7 +362,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
             for i in stride(from:lane,to:todo.count,by:width) {
                 if i>=width && CACurrentMediaTime()>=deadline {break}
                 let job=todo[i]
-                if let mosaic = job.mosaic { job.texture = upload(mosaic) }
+                if let mosaic = job.mosaic { job.texture = upload(mosaic, parts: job.parts) }
                 else if let jpeg = job.jpeg { job.texture = image(jpeg) }
                 job.ready=true
             }
@@ -494,6 +502,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
                 if clear == nil && request == nil { state.running = false }
                 return (clear, request)
             }
+            if clear != nil { previousCovers.removeAll() }
             switch clear {
             case .images:
                 entries = entries.filter { key, _ in
@@ -535,6 +544,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
             }
             quads.append(quad)
         }
+        var currentCovers: [String: TextureKey] = [:]
         var visibleCards=[String:GridCardSurface]()
         var ready = 0
         // Bound cold texture work per interactive frame. Hits do not consume this budget.
@@ -586,15 +596,24 @@ private final class GridAtlasWorker: @unchecked Sendable {
             let hasFacts = decorated && media.height >= (hasTitle ? 64 : 38) &&
                 (!cell.inlineDetail.isEmpty || (inline && !cell.mediaBadges.isEmpty))
             let veil = photo && (hasTitle || hasFacts)
-            let check = photo && cell.selected && min(media.width, media.height) >= 60
+            let check = !cell.overlay && cell.selected && min(media.width, media.height) >= 60
             if media.width > 0, media.height > 0, media.intersects(renderArea) {
-                let texture = !cell.hasImage ? nil : cached(.image(cell.key)) { nil }
+                var texture = !cell.hasImage ? nil : cached(.image(cell.key)) { nil }
                 if let texture,!cell.overlay {
                     visibleCards[cell.key]=GridCardSurface(texture:texture,pipeline:pipeline)
                     if media.intersects(viewport) { ready+=1 }
                 }
+                // Keep the previous image during refinement without counting
+                // it as ready or retaining textures outside the bounded LRU.
+                if let id = cell.fallbackID, cell.hasImage {
+                    if texture != nil { currentCovers[id] = .image(cell.key) }
+                    else if let old = previousCovers[id] {
+                        texture = cached(old) { nil }
+                        currentCovers[id] = old
+                    }
+                }
                 var fill: SIMD4<Float> = cell.folder
-                    ? SIMD4(0.032, 0.046, 0.069, 1) : SIMD4(0.023, 0.024, 0.029, 1)
+                    ? SIMD4(0.019, 0.022, 0.031, 1) : SIMD4(0.023, 0.024, 0.029, 1)
                 fill.w=cell.opacity
                 let uv = texture.map { imageUV($0, in: media, cell: cell) } ?? fullUV
                 let kind: Float = photo ? (veil ? 4 : 3) : 1
@@ -611,9 +630,14 @@ private final class GridAtlasWorker: @unchecked Sendable {
                     animationEndTime = max(animationEndTime, start + 0.12)
                 }
                 append(Quad(box: box(media), uv: uv, fill: fill,
-                              style: SIMD4(radius, cell.selected ? 2 + cell.selectionPulse : (cell.active ? 1 : 0),
+                              style: SIMD4(radius, cell.selected ? 3 + cell.selectionPulse : (cell.active ? 1 : 0),
                                            texture == nil ? 0 : (cell.dimmed ? -kind : kind),
                                            Float(scale)), effects: effects), texture: texture)
+                if decorated && cell.last && !cell.overlay {
+                    let amber = SIMD4<Float>(1,0.52,0.06,1)
+                    let band = CGRect(x: media.minX + 6, y: media.minY + 5, width: min(90, media.width - 12), height: 4)
+                    if band.width > 0 { solid(band, radius: 2, color: amber) }
+                }
                 if check && decorated {
                     let mark = CGRect(x: media.maxX-30, y: media.minY+9, width: 21, height: 21)
                     solid(mark.insetBy(dx: -1, dy: -1), radius: 12, color: SIMD4(0.98,0.98,1,1))
@@ -678,7 +702,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
             detailColor.w = cell.opacity
             label(detail, in: cell.detailRect, fontSize: type.detailSize, color: detailColor)
             guard media.width >= 42, media.height >= 26, media.intersects(renderArea) else { continue }
-            var y = media.minY + 6
+            var y = media.minY + (cell.last ? 12 : 6)
             let left = media.minX + 6
             let right = media.maxX - (cell.unseen ? 21 : 6) - (check ? 30 : 0)
             let bottom = hasTitle ? titleRect.minY - 4 : baseline - (hasFacts ? factsHeight : 0)
@@ -686,6 +710,15 @@ private final class GridAtlasWorker: @unchecked Sendable {
             let badgeFont = type.badgeSize
             var x = left
             var rowHeight: CGFloat = 0
+            if cell.last && media.width >= 108 {
+                let size = badgeSize("Last viewed", fontSize: badgeFont, scale: scale)
+                if size.width <= badgeWidth && y + size.height <= bottom {
+                    let rect = CGRect(origin: CGPoint(x: left, y: y), size: size)
+                    solid(rect, radius: 5, color: SIMD4(1,0.53,0.08,1))
+                    label("Last viewed", in: rect, fontSize: badgeFont, color: SIMD4(0.02,0.017,0.01,cell.opacity), isBadge: true)
+                    y += size.height + 4
+                }
+            }
             for value in cell.mediaBadges where !inline {
                 let size = badgeSize(value, fontSize: badgeFont, scale: scale)
                 guard size.width <= badgeWidth else { continue }
@@ -712,7 +745,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
                       color: SIMD4(0.91, 0.93, 0.97, cell.opacity), isBadge: true)
                 y += size.height + 3
             }
-            if cell.last { badge("Last viewed", color: SIMD4(0.07, 0.24, 0.62, 1)) }
+
             if cell.paired { badge("Paired", color: SIMD4(0.24, 0.13, 0.44, 1)) }
             if cell.dimmed || !cell.state.isEmpty {
                 badge(cell.state.isEmpty ? "Unavailable" : cell.state,
@@ -738,6 +771,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
                 }
             }
         }
+        previousCovers = currentCovers
         prune()
         // The immutable grid owns this buffer. Metal also retains it through command completion.
         let quadBuffer = quads.withUnsafeBytes { data -> MTLBuffer? in
@@ -807,7 +841,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
     }
 
     private func imageUV(_ texture: MTLTexture, in rect: CGRect, cell: GridCell) -> SIMD4<Float> {
-        cell.textureRegion(imageAspect: Float(texture.width) / Float(texture.height))
+        cell.textureRegion(imageAspect: Float(texture.width) / Float(texture.height), destination: rect)
     }
 
     private func image(_ jpeg: Data) -> MTLTexture? {
@@ -823,7 +857,7 @@ private final class GridAtlasWorker: @unchecked Sendable {
         return upload(thumbnail)
     }
 
-    private func upload(_ thumbnail: CGImage) -> MTLTexture? {
+    private func upload(_ thumbnail: CGImage, parts: [GridCell] = []) -> MTLTexture? {
         // Normalize ImageIO channel order and profile before sampling on the sRGB surface.
         let factor = min(1, 512 / CGFloat(max(thumbnail.width, thumbnail.height)))
         let w = max(1, Int((CGFloat(thumbnail.width) * factor).rounded()))
@@ -832,7 +866,26 @@ private final class GridAtlasWorker: @unchecked Sendable {
         guard let space=CGColorSpace(name:CGColorSpace.sRGB),
               let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:format),
               let pixels=context.data else {return nil}
-        context.draw(thumbnail,in:CGRect(x:0,y:0,width:w,height:h))
+        // One atlas entry per card. A montage becomes visible atomically, and
+        // shares the upload deadline and pixel budget of a conventional cover.
+        if parts.isEmpty {
+            context.draw(thumbnail,in:CGRect(x:0,y:0,width:w,height:h))
+        } else {
+            context.setFillColor(gray: 0.15, alpha: 1)
+            context.fill(CGRect(x:0,y:0,width:w,height:h))
+            for part in parts {
+                guard let image = part.mosaic else { continue }
+                let box = CGRect(x: part.rect.minX * CGFloat(w), y: (1-part.rect.maxY) * CGFloat(h),
+                                 width: part.rect.width * CGFloat(w), height: part.rect.height * CGFloat(h))
+                let sx = box.width / CGFloat(image.width), sy = box.height / CGFloat(image.height)
+                let scale = part.cover ? max(sx, sy) : min(sx, sy)
+                let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+                context.saveGState()
+                context.clip(to: box)
+                context.draw(image, in: CGRect(x: box.midX-width/2, y: box.midY-height/2, width: width, height: height))
+                context.restoreGState()
+            }
+        }
         let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm_srgb,width:w,height:h,mipmapped:false)
         d.usage = .shaderRead
         d.storageMode = .shared

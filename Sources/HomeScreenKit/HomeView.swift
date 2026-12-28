@@ -9,10 +9,30 @@ import HomeScreenModel
 public final class HomeView: NSView {
     public let browser: HomeBrowserView
     let sidebarView = HomeSidebar()
+    /// Set before enabling File View tabs.
+    public var usesPreviewTabs = false
+    var previewTabs: FilePreviewTabs?
     var fileTabStrip: FileTabStrip?
     var fileTabs: [HomeFileTab] = []
     var fileTabIndex = 0
     var lastFileFolder: URL?
+    var newTabSource: String?
+
+    public func configureTabSources(_ sources: [String: (title: String, symbol: String)], start: String) {
+        precondition(sources[start] != nil)
+        browser.fileTabSources = sources
+        newTabSource = start
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, newTabSource != nil, fileTabsEnabled, !isParked, !isHiddenOrHasHiddenAncestor,
+           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "t" {
+            if !event.isARepeat { addFileTab() }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     /// Enable a host-rendered sidebar while retaining the split's geometry and logical tree.
     public var pilotSidebarActive: Bool {
@@ -97,6 +117,14 @@ public final class HomeView: NSView {
             guard newValue != sidebarView.searchEnabled else { return }
             sidebarView.searchEnabled = newValue
             sidebarNavigation.searchEnabled = newValue
+        }
+    }
+    /// The indexed provider supplies folder sizes without probing each result.
+    public var sidebarIndexedFolders: SidebarSearch.FolderLookup? {
+        get { sidebarView.indexedFolders }
+        set {
+            sidebarView.indexedFolders = newValue
+            sidebarView.searchSortEnabled = newValue != nil
         }
     }
     /// Optional host search for Shift-/. Returned URLs represent folders in relevance order.

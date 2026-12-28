@@ -91,8 +91,8 @@ import Testing
         #expect(HomeResize.nextSize(after: 100, larger: true) == 160)
         #expect(HomeResize.nextSize(after: 155, larger: true) == 240)   // 160 is within 5 %: not a step
         #expect(HomeResize.nextSize(after: 200, larger: false) == 160)
-        #expect(HomeResize.nextSize(after: 360, larger: true) == 360)
-        #expect(HomeResize.nextSize(after: 420, larger: true) == 420)
+        #expect(HomeResize.nextSize(after: 360, larger: true) == 480)
+        #expect(HomeResize.nextSize(after: 420, larger: true) == 480)
         #expect(HomeResize.nextSize(after: 420, larger: false) == 360)
         #expect(HomeResize.nextSize(after: 60, larger: false) == 60)
         #expect(HomeResize.largerSize.size(from: 240, range: 60...480) == 360)

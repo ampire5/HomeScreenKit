@@ -254,6 +254,9 @@ import Testing
         let view = HomeBrowserView(source: source)
         // The sidebar and its divider use the same 295 points as the File View design.
         view.frame = CGRect(x: 295, y: 0, width: 805, height: 720)
+        // The four-column reference assumes all 805 pt are available. The
+        // system default changes when a mouse is connected.
+        view.scroll.hasVerticalScroller = false
         view.cardSize = 177
         view.style = .aspect
         view.showsFolderSectionControls = true
@@ -270,6 +273,7 @@ import Testing
         view.layoutSubtreeIfNeeded()
 
         #expect(view.grid.columns(inSection: 0) == 3)
+        #expect(view.gridContentWidth == 805)
         #expect(view.grid.columns(inSection: 1) == 4)
         #expect(view.folderCoverAspect == GridMetrics.wideFolderCoverAspect)
         let folder = view.grid.pictureFrame(of: 0)
@@ -283,6 +287,14 @@ import Testing
         view.style = .square
         let square = view.grid.pictureFrame(of: 3)
         #expect(square.width == square.height)
+        view.frame.size.width = 788
+        view.layoutSubtreeIfNeeded()
+        // A classic scroll bar leaves less than 800 pt, the minimum for
+        // four 177 pt pictures, three 12 pt gaps and two 28 pt margins.
+        #expect(view.gridContentWidth == 788)
+        #expect(view.grid.columns(inSection: 1) == 3)
+        view.frame.size.width = 805
+        view.layoutSubtreeIfNeeded()
         view.cardSize = 270
         // At 749 pt, three 270 pt minimum-width tiles would overflow.
         #expect(view.grid.columns(inSection: 1) == 2)

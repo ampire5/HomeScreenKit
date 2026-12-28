@@ -10,6 +10,8 @@ public struct FolderGridLayout: Equatable, Sendable {
     }
 
     public struct Preferences: Equatable, Sendable {
+        public var density = GridDensity.regular
+        public var presentation = MediaPresentation.cover
         public var photoTarget: CGFloat
         public var folderTarget: CGFloat
         public var linked: Bool
@@ -51,7 +53,8 @@ public struct FolderGridLayout: Equatable, Sendable {
     public enum Direction: Sendable { case left, right, up, down }
 
     private let count, folderCount, first: Int
-    private let photoGap: CGFloat
+    public let photoGap: CGFloat
+    public let folderGap: CGFloat
     public let photos: Metrics
     public let folders: Metrics
     public let pad: CGFloat
@@ -71,7 +74,7 @@ public struct FolderGridLayout: Equatable, Sendable {
         let margin = min(40, max(16, windowWidth * 0.025))
         pad = margin.rounded()
         let available = max(0, viewportWidth - 2 * margin).rounded()
-        let photoTarget = Self.target(preferences.photoTarget, min: 60, normal: 177, max: 480)
+        let photoTarget = Self.target(preferences.photoTarget, min: 60, normal: 177, max: 960)
         let folderTarget = preferences.linked
             ? photoTarget : Self.target(preferences.folderTarget, min: 110, normal: 195, max: 310)
         photos = Self.measurePosters(available: available, target: photoTarget, preferences: preferences, photo: true)
@@ -84,7 +87,7 @@ public struct FolderGridLayout: Equatable, Sendable {
         case .cards, .list:
             let normal: CGFloat = preferences.linked ? 177 : 195
             let minimum: CGFloat = preferences.linked ? 60 : 110
-            let maximum: CGFloat = preferences.linked ? 480 : 310
+            let maximum: CGFloat = preferences.linked ? 960 : 310
             let scale = (folderTarget - normal) / (folderTarget < normal ? normal - minimum : maximum - normal)
             func metric(_ small: CGFloat, _ regular: CGFloat, _ large: CGFloat) -> CGFloat {
                 (regular + scale * (scale < 0 ? regular - small : large - regular)).rounded()
@@ -104,18 +107,13 @@ public struct FolderGridLayout: Equatable, Sendable {
         count = total
         self.folderCount = folderCount
         first = folded ? folderCount : 0
-        photoGap = preferences.square ? Self.squareGap : Self.gap
+        photoGap = preferences.density.gap(preferences.square ? Self.squareGap : Self.gap)
+        folderGap = preferences.folderStyle == .posters ? preferences.density.gap(preferences.square && !preferences.independentFolderCoverAspect ? Self.squareGap : Self.gap) : Self.gap
         let folderRows = folded ? 0 : Self.rows(folderCount, columns: folderMetrics.columns)
         let photoRows = Self.rows(total - folderCount, columns: photos.columns)
-        // Native55 adds room for the folder item count when only captions are enabled.
-        let folderExtra: CGFloat = preferences.captionPlacement != .off && !preferences.metadata ? 17 : 0
-        folders = Metrics(columns: folderMetrics.columns, width: folderMetrics.width, media: folderMetrics.media,
-                          row: folderMetrics.row + folderExtra, overlay: folderMetrics.overlay)
-        let webPhotoY = CGFloat(folderRows) * folderMetrics.row + (photoRows > 0 ? 32 : 0)
-        let folderInset = CGFloat(folderRows) * folderExtra
-        photoY = webPhotoY + folderInset
-        let webExtent = top + webPhotoY + CGFloat(photoRows) * photos.row + margin
-        extent = max(viewportHeight, webExtent.rounded()) + folderInset
+        folders = folderMetrics
+        photoY = CGFloat(folderRows) * folderMetrics.row + (photoRows > 0 ? 32 : 0)
+        extent = max(viewportHeight, (top + photoY + CGFloat(photoRows) * photos.row + margin).rounded())
     }
 
     /// Use the source column's midpoint when crossing sections of different density.
@@ -140,7 +138,7 @@ public struct FolderGridLayout: Equatable, Sendable {
             next = min(count - 1, folderCount + column(photos, gap: photoGap))
         } else if direction == .up && index >= folderCount && next < folderCount && first == 0 && folderCount > 0 {
             let row = ((folderCount - 1) / folders.columns) * folders.columns
-            next = min(folderCount - 1, row + column(folders, gap: Self.gap))
+            next = min(folderCount - 1, row + column(folders, gap: folderGap))
         }
         for _ in 0..<64 {
             guard next >= first, next < count else { return nil }
@@ -166,14 +164,15 @@ public struct FolderGridLayout: Equatable, Sendable {
     }
 
     private static func measurePosters(available: CGFloat, target: CGFloat, preferences: Preferences, photo: Bool = false) -> Metrics {
-        let compact = photo && preferences.square
-        let (columns, width) = columnsAndWidth(available: available, target: target, gap: compact ? squareGap : gap)
+        let compact = preferences.square
+        let (columns, width) = columnsAndWidth(available: available, target: target, gap: preferences.density.gap(compact ? squareGap : gap))
         let media = width / (preferences.square ? 1 : 1.5)
         let placement = preferences.captionPlacement
-        let overlay = placement == .photo || (placement == .auto && (photo ? preferences.square : width < preferences.namesBelowFrom))
-        let caption: CGFloat = placement != .off && !overlay ? 18 : 0
-        let detail: CGFloat = preferences.metadata && !(photo && preferences.square && placement != .below) ? 17 : 0
-        return Metrics(columns: columns, width: width, media: media, row: media + (compact && caption == 0 ? squareGap : 6 + caption + detail + 16),
+        let overlay = placement == .photo || (placement == .auto && (preferences.square || (!photo && width < preferences.namesBelowFrom)))
+        let scale = VideoCardScale(CGSize(width: width, height: media))
+        let caption: CGFloat = placement != .off && !overlay && (placement != .auto || scale.showsName) ? 18 : 0
+        let detail: CGFloat = preferences.metadata && !overlay && (placement != .auto || scale.showsMetadata) && !(preferences.square && placement == .off) ? 17 : 0
+        return Metrics(columns: columns, width: width, media: media, row: media + (compact && caption == 0 ? preferences.density.gap(squareGap) : 6 + caption + detail + preferences.density.gap(16)),
                        overlay: overlay)
     }
 }

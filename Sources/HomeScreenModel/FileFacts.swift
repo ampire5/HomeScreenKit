@@ -212,7 +212,7 @@ public enum FileFactsText {
     /// What a badge says, for its colour: the frame's class or size, the rate, the colour (`HLG`, `HDR10`), `RAW`,
     /// the megapixels.
     public enum BadgeKind: Sendable, CaseIterable {
-        case resolution, rate, transfer, raw, megapixels
+        case resolution, rate, transfer, raw, megapixels, codec, bitrate
     }
 
     public struct Badge: Equatable, Sendable {
@@ -243,6 +243,21 @@ public enum FileFactsText {
         if let format, rawFormats.contains(format.uppercased()) { out.append(.init("RAW", .raw)) }
         if let mp = megapixels(f) { out.append(.init(mp, .megapixels)) }
         return out
+    }
+
+    /// File bitrate, including audio and container overhead, in decimal units.
+    public static func videoBadges(_ facts: FileFacts) -> [Badge] {
+        var values: [Badge] = []
+        if let codec = facts.codec, !codec.isEmpty { values.append(.init(codec, .codec)) }
+        if let bits = facts.bitrate, bits > 0 {
+            let text = bits < 1_000_000 ? "\(max(1, Int((Double(bits) / 1000).rounded()))) kb/s"
+                : number((Double(bits) / 100_000).rounded() / 10) + " Mb/s"
+            values.append(.init(text, .bitrate))
+        }
+        if let resolution = resolution(facts) { values.append(.init(resolution, .resolution)) }
+        if let transfer = facts.transfer, transfer != .sdr { values.append(.init(transfer.rawValue, .transfer)) }
+        if let fps = facts.fps, fps.isFinite, fps > 0 { values.append(.init(rate(fps) + "p", .rate)) }
+        return values
     }
 
     static let rawFormats: Set<String> = ["ARW", "CR2", "CR3", "NEF", "NRW", "DNG", "RAF", "ORF", "RW2", "PEF", "SRW", "3FR", "IIQ"]

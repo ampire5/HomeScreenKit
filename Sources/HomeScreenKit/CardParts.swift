@@ -21,6 +21,7 @@ final class CardText: NSView {
     var attributedValue: NSAttributedString? { didSet { if attributedValue != oldValue { changed() } } }
     var font = CardFont.text(11.5) { didSet { if font != oldValue { changed() } } }
     var textColor: NSColor = Chrome.Palette.card.secondary { didSet { if textColor != oldValue { changed() } } }
+    var centersCapHeight = false { didSet { if oldValue != centersCapHeight { needsDisplay = true } } }
     var alignRight = false { didSet { needsDisplay = true } }
     var kern: CGFloat = 0 { didSet { if kern != oldValue { changed() } } }
 
@@ -101,6 +102,12 @@ final class CardText: NSView {
         return (line, width, bounds.width)
     }
 
+    /// All numeric labels in the same row share a baseline, even when one
+    /// contains a descender (24p) or slash (Mb/s) and another contains only capitals.
+    static func centeredBaseline(font: NSFont, height: CGFloat, scale: CGFloat) -> CGFloat {
+        ((height + font.capHeight) * 0.5 * scale).rounded() / scale
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard !isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -109,7 +116,14 @@ final class CardText: NSView {
             let baseline = (bounds.height - CardFont.lineHeight(font)) / 2 + font.ascender
             context.saveGState()
             context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            context.textPosition = CGPoint(x: alignRight ? bounds.width - made.width : 0, y: baseline)
+            if centersCapHeight {
+                let ink = CTLineGetBoundsWithOptions(made.line, .useGlyphPathBounds)
+                let scale = window?.backingScaleFactor ?? 2
+                func snap(_ p: CGFloat) -> CGFloat { (p * scale).rounded() / scale }
+                context.textPosition = CGPoint(x: snap(bounds.midX - ink.midX), y: Self.centeredBaseline(font: font, height: bounds.height, scale: scale))
+            } else {
+                context.textPosition = CGPoint(x: alignRight ? bounds.width - made.width : 0, y: baseline)
+            }
             CTLineDraw(made.line, context)
             context.restoreGState()
         }

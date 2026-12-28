@@ -5,6 +5,7 @@ import HomeScreenModel
 public final class MissionNavigationBar: NSView {
     private let backdrop = NSVisualEffectView()
     private var inToolbar = false
+    public var gridTools: HomeGridTools?
     private weak var historyGroup: NSToolbarItemGroup?
     private weak var sidebarGroup: NSToolbarItemGroup?
     private weak var filterItem: NSToolbarItem?
@@ -510,6 +511,7 @@ extension MissionNavigationBar: NSToolbarDelegate, NSMenuDelegate {
         for view in [brand, sidebar, back, forward, up, start, open, options, find, settings] {
             view.removeFromSuperview()
         }
+        gridTools?.installHistory([back, forward, up])
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.init(1), for: .horizontal)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -528,12 +530,17 @@ extension MissionNavigationBar: NSToolbarDelegate, NSMenuDelegate {
             .map { NSToolbarItem.Identifier("file.navigation." + $0) }
     }
 
-    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.identifiers }
-    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.identifiers }
+    private var installedIDs: [NSToolbarItem.Identifier] {
+        var ids = Self.identifiers
+        if gridTools != nil { ids.remove(at: 1) }
+        return ids
+    }
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { installedIDs }
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { installedIDs }
 
     public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                         willBeInsertedIntoToolbar insert: Bool) -> NSToolbarItem? {
-        guard let index = Self.identifiers.firstIndex(of: id) else { return nil }
+        guard let index = Self.identifiers.firstIndex(of: id) else { return gridTools?.item(id) }
         let labels = ["Sidebar", "Navigation", "Location", "Filter", "Start", "Open", "Options", "Settings"]
         let item: NSToolbarItem
         switch index {

@@ -176,7 +176,7 @@ import Testing
         #expect(requests.first?.1 == .name)
         #expect(requests.first?.2 == true)
         let order = try #require(sidebar.subviews.compactMap { $0 as? NSSegmentedControl }
-            .first(where: { $0.segmentCount == 3 }))
+            .first(where: { $0.segmentCount == 4 }))
         #expect(!order.isHidden)
         order.selectedSegment = 2
         let action = try #require(order.action)
@@ -195,8 +195,93 @@ import Testing
         #expect(order.label(forSegment: 1) == "Name ↑")
         #expect(sidebar.focusSearch(global: true))
         #expect(order.label(forSegment: 2) == "Date ↑")
+        sidebar.indexedFolders = { query, field, ascending in
+            requests.append((query, field, ascending))
+            return [.init(first, bytes: 12_000_000)]
+        }
+        order.selectedSegment = 3
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        await settle { requests.last?.1 == .size }
+        #expect(requests.last?.2 == false)
+        #expect(order.label(forSegment: 3) == "Size ↓")
+        #expect(sidebar.countTexts.first?.contains("12") == true)
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        await settle { requests.last?.2 == true }
+        #expect(requests.last?.1 == .size)
+        #expect(order.label(forSegment: 3) == "Size ↑")
+        sidebar.frame.size.width = 180
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(order.image(forSegment: 3) != nil)
+        #expect(order.toolTip(forSegment: 3) == "Size ↑")
+        sidebar.frame.size.width = 260
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(order.image(forSegment: 3) == nil)
+        #expect(order.label(forSegment: 3) == "Size ↑")
         sidebar.endSearch(restoreFocus: false)
         #expect(order.isHidden)
+    }
+
+    @Test func indexedOrderKeepsKeyboardChoiceAndShowsUnknownSizes() async throws {
+        let (_, view, window) = await home()
+        let a = volume.appendingPathComponent("Small")
+        let b = volume.appendingPathComponent("Large")
+        let c = volume.appendingPathComponent("Largest")
+        view.sidebarIndexedFolders = { _, field, _ in
+            field == .size ? [.init(c, bytes: 12_000_000), .init(a, bytes: 10_000_000), .init(b)]
+                           : [.init(a), .init(b), .init(c)]
+        }
+        window.makeFirstResponder(view.browser)
+        #expect(view.handleSidebarSearchKey(keyEvent(code: 44, chars: "?", flags: .shift)))
+        let sidebar = view.sidebarView
+        setQuery("folder", field: try searchField(of: view), view: view)
+        await settle { sidebar.titles == ["Small", "Large", "Largest"] }
+        #expect(sidebar.handleKey(keyEvent(code: 125, chars: "")))
+        let order = try #require(sidebar.subviews.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 4 })
+        order.selectedSegment = 3
+        let action = try #require(order.action)
+        _ = NSApp.sendAction(action, to: order.target, from: order)
+        await settle { sidebar.titles == ["Largest", "Small", "Large"] }
+        #expect(sidebar.countTexts.contains { $0.hasSuffix("—") })
+        #expect(sidebar.handleKey(keyEvent(code: 36, chars: "\r")))
+        #expect(view.browser.location == .folder(b))
+    }
+
+    @Test func indexedWindowSortRounds() async throws {
+        let (_, view, window) = await home()
+        defer { window.orderOut(nil) }
+        let sidebar = view.sidebarView
+        let batch = (1...200).map { number in
+            SidebarSearch.IndexedFolder(volume.appendingPathComponent("Folder \(number)"),
+                                         bytes: UInt64(number) * 1_000_000)
+        }
+        var delivered: UInt64 = 0
+        view.sidebarIndexedFolders = { _, _, ascending in
+            delivered = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            return ascending ? batch : Array(batch.reversed())
+        }
+        window.makeFirstResponder(view.browser)
+        let open = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        #expect(view.handleSidebarSearchKey(keyEvent(code: 44, chars: "?", flags: .shift)))
+        view.layoutSubtreeIfNeeded()
+        let openMS = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - open) / 1e6
+        setQuery("folder", field: try searchField(of: view), view: view)
+        await settle { sidebar.titles.count == 100 }
+        let control = try #require(sidebar.subviews.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 4 })
+        let action = try #require(control.action)
+        var cpu: [Double] = []
+        for round in 0..<4 {
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            control.selectedSegment = 3
+            _ = NSApp.sendAction(action, to: control.target, from: control)
+            let command = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            let expected = round.isMultiple(of: 2) ? "Folder 200" : "Folder 1"
+            await settle { sidebar.titles.first == expected }
+            sidebar.layoutSubtreeIfNeeded()
+            cpu.append(Double(command + (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - delivered)) / 1e6)
+            #expect(sidebar.titles.count == 100)
+            #expect(sidebar.titles.first == expected)
+        }
+        print("sidebar window open CPU ms \(openMS), size sort command + delivery CPU ms \(cpu)")
     }
 
     private func home() async -> (FakeHomeSource, HomeView, NSWindow) {

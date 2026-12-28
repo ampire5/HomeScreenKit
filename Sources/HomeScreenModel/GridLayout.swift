@@ -203,6 +203,7 @@ public struct GridLayout: Equatable, Sendable {
         /// A file card's picture is wider than tall by the files' aspect (a video's 135 × 76); nil: `cover` square.
         var coverWidth: CGFloat? = nil
         /// The files' names (and facts) under their pictures: `.below`, or `.auto` on slots wide enough.
+        var caption: VideoCaption?
         var namesBelow = false
         var rows: Int { (count + columns - 1) / columns }
         var pitch: CGFloat { slotHeight + rowGap }
@@ -218,7 +219,7 @@ public struct GridLayout: Equatable, Sendable {
     /// `factsLine`: the files' facts under their names (`FileStyle.factsLine`); in the Cards style files take card
     /// slots too, their picture `fileAspect` × the cover's height.
     public init(sections: [GridSection], width: CGFloat, target: CGFloat, names: GridNames, style: CardStyle = .posters,
-                fileAspect: CGFloat = 1, factsLine: Bool = false, metrics: GridMetrics = .init()) {
+                fileAspect: CGFloat = 1, video: Bool = false, filmstrip: Bool = false, factsLine: Bool = false, metrics: GridMetrics = .init()) {
         self.metrics = metrics
         var y = metrics.top, first = 0, placed: [Placed] = []
         for section in sections {
@@ -230,6 +231,7 @@ public struct GridLayout: Equatable, Sendable {
             var columns = Self.columns(width: width, target: wanted, gap: gap, edge: edge,
                                        minimumWidth: metrics.fileViewCards)
             var slot = max(1, (width - 2 * edge - gap * CGFloat(columns - 1)) / CGFloat(columns))
+            var caption: VideoCaption?
             var slotHeight: CGFloat, cover = slot, coverInset = CGPoint.zero, coverWidth: CGFloat?, namesBelow = false
             // Files keep their tiles in Posters; in Cards they are cards and in the list rows, like the folders.
             let used = width < metrics.minStyled ? CardStyle.posters : style
@@ -243,8 +245,11 @@ public struct GridLayout: Equatable, Sendable {
                 coverInset = CGPoint(x: metrics.cardPadding, y: metrics.cardPadding)
             } else if isPhotos && used != .list {
                 cover = fileAspect == 1 ? slot : (slot / max(0.1, fileAspect)).rounded()
-                namesBelow = names == .below || (names == .auto && slot >= metrics.namesBelowFrom)
-                slotHeight = cover + (namesBelow ? metrics.belowText + (factsLine ? metrics.belowFacts : 0) : 0)
+                let scale = video ? VideoCardScale(CGSize(width: slot, height: cover)) : nil
+                if video { caption = VideoCaption(width: slot, strip: filmstrip, names: names, data: factsLine) }
+                namesBelow = scale?.showsName != false && (names == .below || (names == .auto && slot >= metrics.namesBelowFrom))
+                let reserveFacts = factsLine && scale?.showsMetadata != false
+                slotHeight = cover + (caption?.height ?? (namesBelow ? metrics.belowText + (reserveFacts ? metrics.belowFacts : 0) : 0))
             } else {
                 switch used {
                 case .posters:
@@ -275,10 +280,10 @@ public struct GridLayout: Equatable, Sendable {
                 header = CGRect(x: 0, y: y, width: width, height: metrics.headerHeight)
                 y += metrics.headerHeight
             }
-            let rowGap: CGFloat = metrics.fileViewCards && used != .list ? 16 : gap
+            let rowGap: CGFloat = isPhotos && video && used == .posters ? gap : metrics.fileViewCards && used != .list ? 16 : gap
             let p = Placed(first: first, count: section.count, columns: columns, slot: slot, slotHeight: slotHeight,
                            gap: gap, rowGap: rowGap, edge: edge, header: header, rowsTop: y, cover: cover, coverInset: coverInset,
-                           coverWidth: coverWidth, namesBelow: namesBelow)
+                           coverWidth: coverWidth, caption: caption, namesBelow: namesBelow)
             y += CGFloat(p.rows) * p.pitch
             first += section.count
             placed.append(p)
@@ -311,6 +316,7 @@ public struct GridLayout: Equatable, Sendable {
     public func slotWidth(inSection s: Int) -> CGFloat { placed[s].slot }
     public func showsNames(inSection s: Int) -> Bool { placed[s].slot >= metrics.minNamed }
     /// The files' names under their pictures in section `s` (`.below`, or `.auto` on wide enough slots).
+    public func videoCaption(inSection s: Int) -> VideoCaption? { placed[s].caption }
     public func namesBelow(inSection s: Int) -> Bool { placed[s].namesBelow }
 
     public func section(of index: Int) -> Int {

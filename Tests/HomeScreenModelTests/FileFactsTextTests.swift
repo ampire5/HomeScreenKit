@@ -6,6 +6,13 @@ import Testing
 @Suite struct FileFactsTextTests {
     private func nb(_ s: String) -> String { s.replacingOccurrences(of: "_", with: "\u{00A0}") }
 
+    @Test func videoBadgesPrioritizeCodecAndOverallRate() {
+        let facts = FileFacts(width: 1920, height: 1080, codec: "HEVC", fps: 25, bitrate: 12_350_000)
+        #expect(FileFactsText.videoBadges(facts).map(\.text) == ["HEVC", "12.4 Mb/s", "FHD", "25p"])
+        #expect(FileFactsText.videoBadges(FileFacts(bitrate: 805_000)).first?.text == "805 kb/s")
+        #expect(FileFactsText.videoBadges(FileFacts(bitrate: 0)).isEmpty)
+    }
+
     @Test func namesVideoClassesByTheLongSide() {
         func r(_ w: Int, _ h: Int) -> String? { FileFactsText.resolution(FileFacts(width: w, height: h, codec: "HEVC")) }
         #expect(r(1920, 1080) == "FHD")

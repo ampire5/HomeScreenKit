@@ -36,7 +36,14 @@ struct GridSlideMotionTests {
             caption: CGRect(x: rect.minX, y: 78, width: 64, height: 20), title: "Folder",
             selected: true, folder: true, cover: true)
         let prepared = await atlas.prepare(size: size, scale: 1, cells: [card], text: true)
-        let reusable = try #require(prepared)
+        var reusable = try #require(prepared)
+        // The first text atlas may defer a caption after rasterizing the selection badge.
+        // Compare complete frames, as the display loop does after refinement.
+        for _ in 0..<3 where reusable.hasDeferredText {
+            let refined = await atlas.prepare(size: size, scale: 1, cells: [card], text: true)
+            reusable = try #require(refined)
+        }
+        #expect(!reusable.hasDeferredText)
 
         func pixels(_ grid: PreparedGrid, sample: GridSlideMotion.Sample? = nil) async throws -> [UInt8] {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
@@ -73,7 +80,7 @@ struct GridSlideMotionTests {
             let actual = try await pixels(reusable, sample: sample)
             let expected = try await pixels(rebuilt)
             let difference = zip(actual, expected).map { abs(Int($0) - Int($1)) }.max() ?? 255
-            #expect(difference <= 1)
+            #expect(difference <= 1, "elapsed \(elapsed), max channel difference \(difference)")
         }
     }
 }

@@ -14,6 +14,7 @@ import HomeScreenModel
     var onInspector: (() -> Void)? { didSet { setVisible(.inspector, onInspector != nil) } }
     @objc private func inspectorClicked() { onInspector?() }
     func showInspector(visible: Bool) {
+        defer { gridChanged?() }
         inspectorVisible = visible
         items[.inspector]?.toolTip = visible ? "Hide Info (⌘I)" : "Show Info (⌘I)"
         items[.inspector]?.label = visible ? "Hide Info" : "Show Info"
@@ -35,6 +36,7 @@ import HomeScreenModel
     @objc private func recursiveClicked(_ sender: NSToolbarItemGroup) { onRecursive?() }
 
     func showRecursive(available: Bool, active: Bool) {
+        defer { gridChanged?() }
         recursiveActive = active
         setVisible(.recursive, available)
         guard let group = items[.recursive] as? NSToolbarItemGroup else { return }
@@ -57,6 +59,16 @@ import HomeScreenModel
 
     private var items: [HomeToolbarItem: NSToolbarItem] = [:]
     private var visible: Set<HomeToolbarItem> = [.title, .history, .aspect, .filter, .sort, .zoom, .search]
+    var gridChanged: (() -> Void)? {
+        didSet { nsToolbar.centeredItemIdentifiers = [] }
+    }
+    func showsInGrid(_ item: HomeToolbarItem) -> Bool { visible.contains(item) }
+    private var order: [NSToolbarItem.Identifier] {
+        guard gridChanged != nil else { return HomeToolbarItem.browserOrder }
+        return [.toggleSidebar, .sidebarTrackingSeparator, HomeToolbarItem.home.identifier,
+                HomeToolbarItem.path.identifier, HomeToolbarItem.title.identifier, .flexibleSpace,
+                HomeToolbarItem.progress.identifier, HomeToolbarItem.search.identifier]
+    }
     private var hasInstalledItems = false
     private var inspectorVisible = false
     private var recursiveActive = false
@@ -91,6 +103,54 @@ import HomeScreenModel
     private var kindWanted = true
     private var controlsOn = true
     private var cardsWanted = false
+    private var previewOptions: [(symbol: String, label: String, tip: String)] = []
+    private var previewIndex = 0
+    private var compactPreviews = false
+    func fitPreviews(width: CGFloat) {
+        // 512 pt with the sidebar open leaves 272 pt, too little for the expanded
+        // segments alongside search and overflow. 720 pt fits the expanded group.
+        let compact = width > 0 && width < 300
+        guard compact != compactPreviews else { return }
+        compactPreviews = compact
+        (items[.previews] as? NSToolbarItemGroup)?.controlRepresentation = compact ? .collapsed : .expanded
+    }
+
+    var detailsMenu: NSMenu? {
+        didSet {
+            (items[.details] as? NSMenuToolbarItem)?.menu = detailsMenu ?? NSMenu()
+            if items[.filter] != nil { updateFilterGroup() }
+            showPreviews(previewsWanted)
+        }
+    }
+    private var previewsWanted = false
+    private var onPreviewMode: ((Int) -> Void)?
+
+    func configurePreviews(_ options: [(symbol: String, label: String, tip: String)],
+                           selected: Int, choose: @escaping (Int) -> Void) {
+        guard options.indices.contains(selected), previewOptions.isEmpty else { return }
+        previewOptions = options
+        previewIndex = selected
+        onPreviewMode = choose
+        showPreviews(true)
+    }
+
+    func showPreviews(_ wanted: Bool) {
+        previewsWanted = wanted
+        setVisible(.details, controlsOn && wanted && detailsMenu != nil)
+        setVisible(.previews, controlsOn && wanted && !previewOptions.isEmpty)
+    }
+
+    func selectPreview(_ index: Int) {
+        defer { gridChanged?() }
+        guard previewOptions.indices.contains(index) else { return }
+        previewIndex = index
+        (items[.previews] as? NSToolbarItemGroup)?.selectedIndex = index
+    }
+
+    @objc private func previewClicked(_ sender: NSToolbarItemGroup) {
+        guard previewOptions.indices.contains(sender.selectedIndex) else { return }
+        onPreviewMode?(sender.selectedIndex)
+    }
     private var sort = BrowserSort.standard
     /// The sort fields of this location, in order; none: the source cannot be sorted.
     private var sortKeys: [BrowserSort.Key] = [.name, .date, .size]
@@ -167,12 +227,13 @@ import HomeScreenModel
     private func setVisible(_ item: HomeToolbarItem, _ wanted: Bool) {
         guard visible.contains(item) != wanted else { return }
         if wanted { visible.insert(item) } else { visible.remove(item) }
+        if gridChanged != nil && HomeGridTools.rowItems.contains(item) { gridChanged?(); return }
         guard hasInstalledItems else { return }
         let installed = nsToolbar.items.map(\.itemIdentifier)
         if installed.contains(item.identifier) {
             items[item]?.isHidden = !wanted
         } else if wanted {
-            let index = HomeToolbarItem.browserOrder.prefix { $0 != item.identifier }.filter { installed.contains($0) }.count
+            let index = order.prefix { $0 != item.identifier }.filter { installed.contains($0) }.count
             nsToolbar.insertItem(withItemIdentifier: item.identifier, at: index)
         }
     }
@@ -259,6 +320,20 @@ import HomeScreenModel
                                          progress.heightAnchor.constraint(equalToConstant: ThumbsProgressPill.height)])
             ring.view = progress
             return ring
+        case .details:
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.label = "Card Details"
+            item.toolTip = "Names, metadata and duration"
+            item.image = NSImage(systemSymbolName: "text.below.photo", accessibilityDescription: item.label)
+            item.menu = detailsMenu ?? NSMenu()
+            item.showsIndicator = true
+            return item
+        case .previews:
+            let item = group(id, previewOptions, mode: .selectOne, label: "Video Cards",
+                             tip: "Video Cards", action: #selector(previewClicked(_:)))
+            item.controlRepresentation = compactPreviews ? .collapsed : .expanded
+            item.selectedIndex = previewIndex
+            return item
         case .cards:
             let item = group(id, [("square.grid.2x2", "Posters", "Folder posters (⌥⌘1)"), ("rectangle.grid.1x2", "Cards", "Folder cards (⌥⌘2)"),
                               ("list.bullet", "List", "Folder list (⌥⌘3)")], mode: .selectOne,
@@ -363,8 +438,38 @@ import HomeScreenModel
     /// The title item is flexible, from `minWidth` up to its whole text: the toolbar gives it the room beside it and
     /// takes it back before an item goes to the overflow. A view's constraints do not do this (the toolbar sizes a view
     /// to its fitting size, measured 2026-10-26 on macOS 27), the item's own range does.
+    private lazy var breadcrumb: NSPathControl = {
+        let control = NSPathControl()
+        control.pathStyle = .standard
+        control.backgroundColor = .clear
+        control.target = self
+        control.action = #selector(openCrumb(_:))
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return control
+    }()
+
+    @objc private func openCrumb(_ sender: NSPathControl) {
+        guard let clicked = sender.clickedPathItem, let i = sender.pathItems.firstIndex(of: clicked),
+              crumbs.indices.contains(i) else { return }
+        onCrumb?(crumbs[i].location)
+    }
+
     private func fitTitleItem() {
         guard let item = items[.title] else { return }
+        if gridChanged != nil && !crumbs.isEmpty {
+            if breadcrumb.pathItems.map(\.title) != crumbs.map(\.title) {
+                breadcrumb.pathItems = crumbs.map { crumb in
+                    let part = NSPathControlItem()
+                    part.title = crumb.title
+                    return part
+                }
+            }
+            if item.view !== breadcrumb { item.view = breadcrumb }
+            item.minSize = NSSize(width: 96, height: 28)
+            item.maxSize = NSSize(width: 16384, height: 28)
+            return
+        }
+        if item.view !== titleView { item.view = titleView }
         let height = titleView.intrinsicContentSize.height
         item.minSize = NSSize(width: HomeToolbarTitleView.minWidth, height: height)
         item.maxSize = NSSize(width: max(HomeToolbarTitleView.minWidth, titleView.textWidth), height: height)
@@ -410,9 +515,9 @@ import HomeScreenModel
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let omitted = Set(HomeToolbarItem.allCases.filter { !visible.contains($0) }.map(\.identifier))
-        return HomeToolbarItem.browserOrder.filter { !omitted.contains($0) }
+        return order.filter { !omitted.contains($0) }
     }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { HomeToolbarItem.browserOrder }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -454,6 +559,7 @@ import HomeScreenModel
     }
 
     func show(path: [(title: String, location: BrowserLocation)], canBack: Bool, canForward: Bool, canUp: Bool) {
+        defer { gridChanged?() }
         self.canBack = canBack
         self.canForward = canForward
         self.canUp = canUp
@@ -463,6 +569,7 @@ import HomeScreenModel
         }
         crumbs = path
         windowTitle = path.last?.title ?? ""
+        if gridChanged != nil { fitTitleItem() }
         setVisible(.path, !crumbs.isEmpty)
         if let item = items[.path] as? NSMenuToolbarItem { resetPathMenu(item.menu) }
         onNavigationChange?()
@@ -471,9 +578,11 @@ import HomeScreenModel
 
     /// A source's title in place of the path; ‹ › go until the next path.
     func show(title: String) {
+        defer { gridChanged?() }
         setVisible(.history, false)
         crumbs = []
         windowTitle = title
+        if gridChanged != nil { fitTitleItem() }
         setVisible(.path, false)
         if let item = items[.path] as? NSMenuToolbarItem { resetPathMenu(item.menu) }
         onNavigationChange?()
@@ -504,6 +613,7 @@ import HomeScreenModel
 
     /// The card switch lit for `style`; shown only where there are folder cards (`visible`).
     func show(cardStyle style: CardStyle, visible: Bool) {
+        defer { gridChanged?() }
         cardStyle = style
         (items[.cards] as? NSToolbarItemGroup)?.selectedIndex = cardSwitchSelection ?? -1
         cardsWanted = visible
@@ -515,15 +625,18 @@ import HomeScreenModel
         controlsOn = controls
         for item in [HomeToolbarItem.zoom, .search, .aspect] { setVisible(item, controls) }
         setVisible(.cards, controls && cardsWanted)
+        showPreviews(previewsWanted)
     }
 
     private func updateFilterVisibility() {
+        defer { gridChanged?() }
         if items[.filter] != nil { updateFilterGroup() }
         setVisible(.filter, isFilterVisible)
     }
 
     /// The sort fields of the location; the active one is shown with its direction in its segment. None: not sortable.
     func show(sort: BrowserSort, keys: [BrowserSort.Key]) {
+        defer { gridChanged?() }
         guard self.sort != sort || sortKeys != keys else { return }
         self.sort = sort
         sortKeys = keys
@@ -533,6 +646,7 @@ import HomeScreenModel
 
     /// The thumbnails' shape, represented by the aspect-ratio button.
     func show(style: GridStyle) {
+        defer { gridChanged?() }
         guard style != gridStyle else { return }
         gridStyle = style
         updateAspectItem()
@@ -752,7 +866,9 @@ import HomeScreenModel
         for (index, title) in titles.enumerated() {
             filterControl.setLabel(title, forSegment: index)
             let width = ceil((title as NSString).size(withAttributes: [.font: filterControl.font ?? NSFont.systemFont(ofSize: 13)]).width + 32)
-            filterControl.setWidth(max(84, width), forSegment: index)
+            // Leave room for the four video modes, details and card-size slider.
+            let compact = detailsMenu != nil && selectedPageFilter == nil
+            filterControl.setWidth(compact ? max(46, width - 10) : max(84, width), forSegment: index)
         }
         filterControl.selectedSegment = kindSelection ?? -1
     }

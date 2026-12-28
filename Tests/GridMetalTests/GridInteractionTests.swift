@@ -37,6 +37,10 @@ struct GridInteractionTests {
                      title: "A", selected: false, folder: false, cover: cover)
         }
         var card = make(true)
+        let wide = CGRect(x: 0, y: 0, width: 300, height: 150)
+        #expect(card.textureRegion(imageAspect: 2, destination: wide) == SIMD4<Float>(0, 0, 1, 1))
+        #expect(card.textureRegion(imageAspect: 1, destination: wide) == SIMD4<Float>(0, 0.25, 1, 0.5))
+        #expect(make(false).textureRegion(imageAspect: 1, destination: wide) == SIMD4<Float>(-0.5, 0, 2, 1))
         #expect(card.textureRegion(imageAspect: 2) == SIMD4<Float>(0.25, 0, 0.5, 1))
         card.hoverAmount = 1
         card.cropAnchor = CGPoint(x: 1, y: 1)

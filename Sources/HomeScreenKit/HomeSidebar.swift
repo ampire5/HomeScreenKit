@@ -228,6 +228,9 @@ public final class HomeSidebar: NSView {
     public var globalSearch: (@MainActor (String) async throws -> [URL])? {
         didSet { updateSearchControls() }
     }
+    public var indexedFolders: SidebarSearch.FolderLookup? {
+        didSet { updateSearchControls() }
+    }
     /// Optional indexed lookup with the user-selected field and direction.
     public var sortedGlobalSearch: SidebarSearch.IndexedLookup? {
         didSet { updateSearchControls() }
@@ -236,7 +239,7 @@ public final class HomeSidebar: NSView {
     public var searchSortEnabled = false {
         didSet { updateSearchControls() }
     }
-    private var hasGlobalSearch: Bool { sortedGlobalSearch != nil || globalSearch != nil }
+    private var hasGlobalSearch: Bool { indexedFolders != nil || sortedGlobalSearch != nil || globalSearch != nil }
     private var localOrder: FolderSearchOrder = .rank
     private var localAscending = true
     private var indexedOrder: SidebarSearch.IndexedSortField = .name
@@ -264,6 +267,7 @@ public final class HomeSidebar: NSView {
     private weak var searchPreviousResponder: NSResponder?
     private var searchScope: [URL] = []
     private var searchSelection: Int?
+    private var chosenMatch: BrowserLocation?
     private var searchTask: Task<Void, Never>?
     private var searchIsPending = false
     public var isSearching: Bool { searchScroll != nil }
@@ -402,7 +406,7 @@ public final class HomeSidebar: NSView {
         searchField.backgroundColor = MissionSidebarPalette.field
         searchField.focusRingType = .default
         searchStatus.textColor = MissionSidebarPalette.muted
-        dropIndicator.fillColor = searchEnabled ? MissionSidebarPalette.blue : .controlAccentColor
+        dropIndicator.fillColor = searchEnabled ? MissionSidebarPalette.activeText : .controlAccentColor
         sourceButton.isHidden = !searchEnabled
         locateButton.isHidden = !searchEnabled
         openFolderButton.isHidden = !searchEnabled || onOpenFolder == nil
@@ -487,7 +491,7 @@ public final class HomeSidebar: NSView {
 
     private func updateSearchOrderControl() {
         let hasQuery = !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let showsOrder = searchSortEnabled && isSearching && hasQuery && (!searchesGlobally || sortedGlobalSearch != nil)
+        let showsOrder = searchSortEnabled && isSearching && hasQuery && (!searchesGlobally || sortedGlobalSearch != nil || indexedFolders != nil)
         searchOrderControl.isHidden = !showsOrder
         guard showsOrder else { return }
         let selected: Int
@@ -498,9 +502,10 @@ public final class HomeSidebar: NSView {
             case .name: 0
             case .path: 1
             case .dateModified: 2
+            case .size: 3
             }
             ascending = indexedAscending
-            labels = ["Name", "Path", "Date"]
+            labels = ["Name", "Path", "Date", "Size"]
         } else {
             selected = switch localOrder {
             case .rank: 0
@@ -510,22 +515,28 @@ public final class HomeSidebar: NSView {
             ascending = localAscending
             labels = ["Best", "Name", "Path"]
         }
+        if searchOrderControl.segmentCount != labels.count { searchOrderControl.segmentCount = labels.count }
+        searchOrderControl.controlSize = searchesGlobally ? .small : .regular
+        let compact = searchesGlobally && bounds.width < 234
         for (index, label) in labels.enumerated() {
             let directional = searchesGlobally || index != 0
             let suffix = index == selected && directional ? (ascending ? " ↑" : " ↓") : ""
-            searchOrderControl.setLabel(label + suffix, forSegment: index)
             let help = searchesGlobally && index == 2 ? "Date Modified" : label
-            searchOrderControl.setToolTip(help, forSegment: index)
+            let icon = compact ? NSImage(systemSymbolName: ["textformat", "folder", "calendar", "internaldrive"][index],
+                                         accessibilityDescription: help) : nil
+            searchOrderControl.setImage(icon, forSegment: index)
+            searchOrderControl.setLabel((icon == nil ? label : "") + suffix, forSegment: index)
+            searchOrderControl.setToolTip(help + suffix, forSegment: index)
         }
         searchOrderControl.selectedSegment = selected
     }
 
     @objc private func changeSearchOrder(_ sender: NSSegmentedControl) {
         let index = sender.selectedSegment
-        guard (0..<3).contains(index) else { return }
+        guard (0..<(searchesGlobally ? 4 : 3)).contains(index) else { return }
         if searchesGlobally {
-            let next: SidebarSearch.IndexedSortField = [.name, .path, .dateModified][index]
-            indexedAscending = next == indexedOrder ? !indexedAscending : next != .dateModified
+            let next: SidebarSearch.IndexedSortField = [.name, .path, .dateModified, .size][index]
+            indexedAscending = next == indexedOrder ? !indexedAscending : next != .dateModified && next != .size
             indexedOrder = next
         } else {
             let next: FolderSearchOrder = [.rank, .name, .path][index]
@@ -533,7 +544,7 @@ public final class HomeSidebar: NSView {
             localAscending = next == localOrder ? !localAscending : true
             localOrder = next
         }
-        refreshSearch()
+        refreshSearch(keepingChoice: true)
     }
 
     @objc private func changeScope(_ sender: NSSegmentedControl) {
@@ -740,6 +751,10 @@ public final class HomeSidebar: NSView {
         guard !pilotActive else { return }
         let gutter = Self.inset
         let searchWidth = max(0, bounds.width - 2 * gutter)
+        if searchesGlobally, !searchOrderControl.isHidden, searchOrderControl.segmentCount == 4,
+           (searchOrderControl.image(forSegment: 0) != nil) != (bounds.width < 234) {
+            updateSearchOrderControl()
+        }
         let headerHeight: CGFloat = if !searchEnabled { 0 }
             else if isSearching { (hasGlobalSearch ? 132 : 105) + (searchOrderControl.isHidden ? 0 : 30) }
             else { showsBranchStrip ? 112 : 80 }
@@ -1096,6 +1111,7 @@ public final class HomeSidebar: NSView {
         searchScroll = nil
         configureSearch(global: false)
         searchSelection = nil
+        chosenMatch = nil
         searchPresentation = nil
         searchStatus.isHidden = true
         revealsSelected = false
@@ -1112,7 +1128,8 @@ public final class HomeSidebar: NSView {
         return true
     }
 
-    private func refreshSearch() {
+    private func refreshSearch(keepingChoice: Bool = false) {
+        if !keepingChoice { chosenMatch = nil }
         guard !pilotActive else { return }
         guard !isPresentationSuspended else {
             resumesSearch = true
@@ -1130,6 +1147,7 @@ public final class HomeSidebar: NSView {
         showSearchResults([], status: "Searching…")
         searchIsPending = true
         if searchesGlobally, hasGlobalSearch {
+            let folders = indexedFolders
             let sortedLookup = sortedGlobalSearch
             let lookup = globalSearch
             let order = indexedOrder
@@ -1138,11 +1156,17 @@ public final class HomeSidebar: NSView {
                 do {
                     // A burst of typing submits only its last query to the host.
                     try await Task.sleep(for: .milliseconds(120))
-                    let urls: [URL]
-                    if let sortedLookup { urls = try await sortedLookup(query, order, ascending) }
-                    else { urls = try await lookup?(query) ?? [] }
+                    let matches: [SidebarSearch.IndexedFolder]
+                    if let folders {
+                        matches = try await folders(query, order, ascending)
+                    } else {
+                        let urls: [URL]
+                        if let sortedLookup { urls = try await sortedLookup(query, order, ascending) }
+                        else { urls = try await lookup?(query) ?? [] }
+                        matches = urls.prefix(200).map { SidebarSearch.IndexedFolder($0) }
+                    }
                     guard !Task.isCancelled else { return }
-                    let rows = Self.globalRows(urls)
+                    let rows = Self.globalRows(matches, showUnknownSize: order == .size && folders != nil)
                     self?.showSearchResults(rows, status: rows.isEmpty ? "No matching folders" : nil)
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -1167,15 +1191,19 @@ public final class HomeSidebar: NSView {
         }
     }
 
-    private static func globalRows(_ urls: [URL]) -> [SearchRow] {
+    private static func globalRows(_ matches: [SidebarSearch.IndexedFolder], showUnknownSize: Bool) -> [SearchRow] {
         var seen = Set<String>()
         var rows: [SearchRow] = []
-        for url in urls.prefix(200) where url.isFileURL {
+        for match in matches.prefix(200) where match.url.isFileURL {
+            let url = match.url
             let path = url.path
             guard !path.isEmpty, seen.insert(path).inserted else { continue }
+            let size = match.bytes.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) }
+            let parent = (path as NSString).deletingLastPathComponent
+            let detail = size ?? (showUnknownSize ? "—" : nil)
             let row = HomeSidebarRow(id: path, title: path == "/" ? path : url.lastPathComponent, symbol: "folder",
                                      location: .folder(url), expandable: true,
-                                     locationHint: (path as NSString).deletingLastPathComponent)
+                                     locationHint: detail.map { parent + "  ·  " + $0 } ?? parent)
             rows.append((row, nil))
             if rows.count == 100 { break }
         }
@@ -1184,7 +1212,11 @@ public final class HomeSidebar: NSView {
 
     private func showSearchResults(_ rows: [SearchRow], status: String?) {
         searchIsPending = false
-        searchSelection = rows.isEmpty ? nil : 0
+        let retained = chosenMatch.flatMap { choice in rows.firstIndex { $0.row.location == choice } }
+        searchSelection = retained ?? rows.indices.first
+        if searchesGlobally {
+            scopeHint.stringValue = rows.isEmpty ? "Indexed folders" : "Indexed folders · " + String(rows.count) + " shown"
+        }
         searchPresentation = (rows.map { .row($0.row, depth: 0, expanded: false, loading: false) },
                               rows.map(\.root), nil)
         searchStatus.stringValue = status ?? ""
@@ -1192,6 +1224,7 @@ public final class HomeSidebar: NSView {
         rebuild()
         layoutSubtreeIfNeeded()
         scroll.contentView.scroll(to: .zero)
+        if let retained { document.scrollToVisible(frame(of: retained)) }
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
@@ -1264,6 +1297,7 @@ public final class HomeSidebar: NSView {
         guard let selection = searchSelection else { return }
         let line = min(lines.count - 1, max(0, selection + delta))
         searchSelection = line
+        if lines.indices.contains(line), case .row(let row, _, _, _) = lines[line] { chosenMatch = row.location }
         document.scrollToVisible(frame(of: line))
         updateVisibleRows()
     }
@@ -1338,21 +1372,17 @@ extension HomeSidebar: NSSearchFieldDelegate {
 
 /// Colors on the sidebar's fixed dark backdrop.
 @MainActor private enum MissionSidebarPalette {
-    static let background = rgb(0x1b1c21)
-    static let capsule = rgb(0x242a35)
-    static let field = rgb(0x25262b)
+    static let background = rgb(0x252526)
+    static let capsule = rgb(0x373738)
+    static let field = rgb(0x303031)
     static let hover = NSColor(white: 1, alpha: 0.06)
-    static let chromeText = rgb(0xc2c5ce)
-    static let active = rgb(0x36567b)
-    static let activeHover = rgb(0x3e6086)
-    static let activeText = rgb(0xf5f9ff)
-    static let text = rgb(0xf2f2f7)
-    static let muted = rgb(0xa7aab3)
-    static let blue = rgb(0x88c2ff)
-    static let blueLight = rgb(0xb8daff)
+    static let chromeText = rgb(0xd4d4d5)
+    static let active = rgb(0x4a4a4c)
+    static let activeHover = rgb(0x545456)
+    static let activeText = rgb(0xffffff)
+    static let text = rgb(0xf2f2f3)
+    static let muted = rgb(0xb0b0b1)
     static let orange = rgb(0xffb779)
-    static let mint = rgb(0x89dec4)
-    static let purple = rgb(0xc4a3ff)
     static let rule = NSColor(white: 1, alpha: 0.075)
 
     private static func rgb(_ hex: Int) -> NSColor {
@@ -1386,7 +1416,7 @@ private final class SidebarChromeButton: NSButton {
         caption.lineBreakMode = .byTruncatingTail
         icon.imageScaling = .scaleProportionallyDown
         accessory.image = Icons.symbol("chevron.down", pointSize: 10, weight: .semibold)
-        accessory.contentTintColor = MissionSidebarPalette.blueLight
+        accessory.contentTintColor = MissionSidebarPalette.activeText
         accessory.isHidden = true
         for ornament in [icon, caption, accessory] {
             ornament.setAccessibilityElement(false)
@@ -1433,8 +1463,8 @@ private final class SidebarChromeButton: NSButton {
             else if capsule { MissionSidebarPalette.capsule }
             else { .clear }
         layer?.backgroundColor = color.cgColor
-        icon.contentTintColor = capsule ? MissionSidebarPalette.blueLight : MissionSidebarPalette.chromeText
-        caption.textColor = capsule ? MissionSidebarPalette.blueLight : MissionSidebarPalette.chromeText
+        icon.contentTintColor = capsule ? MissionSidebarPalette.activeText : MissionSidebarPalette.chromeText
+        caption.textColor = capsule ? MissionSidebarPalette.activeText : MissionSidebarPalette.chromeText
         caption.font = .systemFont(ofSize: capsule ? 13 : 12, weight: capsule ? .semibold : .regular)
     }
 
@@ -1681,7 +1711,7 @@ private final class SidebarLineView: NSView {
         light.isHidden = !current && !keys && !hovering
         light.layer?.backgroundColor = Chrome.resolve(fill, in: self)
         light.layer?.borderWidth = keys ? 1.5 : 0
-        let focus = missionStyle ? (showsFolderPath ? MissionSidebarPalette.mint : MissionSidebarPalette.blueLight)
+        let focus = missionStyle ? MissionSidebarPalette.activeText
             : NSColor.keyboardFocusIndicatorColor
         light.layer?.borderColor = keys ? Chrome.resolve(focus, in: self) : nil
         CATransaction.commit()
@@ -1698,8 +1728,7 @@ private final class SidebarLineView: NSView {
             else { .regular }
         let font = NSFont.systemFont(ofSize: 13, weight: weight)
         let titleColor: NSColor = if missionStyle {
-            dimmed ? MissionSidebarPalette.muted : pinnedRoot && current ? MissionSidebarPalette.blue
-                : current ? MissionSidebarPalette.activeText : MissionSidebarPalette.text
+            dimmed ? MissionSidebarPalette.muted : current ? MissionSidebarPalette.activeText : MissionSidebarPalette.text
         } else {
             dimmed ? .secondaryLabelColor : .labelColor
         }
@@ -1719,9 +1748,9 @@ private final class SidebarLineView: NSView {
             title.attributedStringValue = text
         }
         if missionStyle {
-            triangle.contentTintColor = current ? MissionSidebarPalette.blueLight : MissionSidebarPalette.muted
+            triangle.contentTintColor = current ? MissionSidebarPalette.activeText : MissionSidebarPalette.muted
             symbol.contentTintColor = missionTint(for: row, current: current)
-            count.textColor = row.isDimmed ? MissionSidebarPalette.orange : current ? MissionSidebarPalette.blueLight
+            count.textColor = row.isDimmed ? MissionSidebarPalette.orange : current ? MissionSidebarPalette.activeText
                 : MissionSidebarPalette.muted
         } else {
             triangle.contentTintColor = current || hovering ? .secondaryLabelColor : .tertiaryLabelColor
@@ -1731,14 +1760,8 @@ private final class SidebarLineView: NSView {
     }
 
     private func missionTint(for row: HomeSidebarRow, current: Bool) -> NSColor {
-        if pinned, depth == 0 { return MissionSidebarPalette.orange }
-        if current { return MissionSidebarPalette.blueLight }
-        switch row.symbol {
-        case "star", "clock", "pin": return MissionSidebarPalette.orange
-        case "externaldrive": return row.isDimmed ? MissionSidebarPalette.purple : MissionSidebarPalette.mint
-        case "network", "server.rack", "photo.on.rectangle", "photo.badge.magnifyingglass": return MissionSidebarPalette.purple
-        default: return MissionSidebarPalette.blue
-        }
+        if row.isDimmed { return MissionSidebarPalette.muted }
+        return current ? MissionSidebarPalette.activeText : MissionSidebarPalette.chromeText
     }
 
     override func viewDidChangeEffectiveAppearance() {

@@ -1,5 +1,5 @@
 import AppKit
-import HomeScreenKit
+@testable import HomeScreenKit
 import Testing
 
 @MainActor @Suite struct MissionTabHostTests {
@@ -28,6 +28,36 @@ import Testing
         return view.subviews.flatMap { buttons($0) }
     }
 
+    @Test func oneAndManyTabsUseTheSamePreferredHeight() throws {
+        _ = NSApplication.shared
+        let host = Host()
+        let strip = MissionTabStrip()
+        let preferred = MissionTabStrip.height
+        let second = host.tabs.removeLast()
+        strip.refresh(host: host)
+        #expect(strip.displayedHeight == preferred)
+        #expect(MissionTabStrip.height == preferred)
+        let add = try #require(buttons(strip).first { $0.toolTip == "New Tab" })
+        #expect(!add.isHidden && add.superview === strip)
+        let overview = try #require(buttons(strip).first { $0.toolTip?.hasPrefix("Tab Overview") == true })
+        #expect(overview.bezelStyle == .glass && add.bezelStyle == .glass)
+        for height: CGFloat in [MissionTabStrip.compactHeight, 90, 186] {
+            strip.frame.size = NSSize(width: 900, height: height)
+            strip.layoutSubtreeIfNeeded()
+            #expect(add.frame.size == NSSize(width: 68, height: min(56, height - 8)))
+            #expect(strip.bounds.contains(add.frame))
+            #expect(overview.frame.height == add.frame.height && overview.frame.width >= add.frame.width)
+            #expect(overview.frame.minX > add.frame.maxX)
+        }
+        host.tabs.append(second)
+        strip.refresh(host: host)
+        #expect(strip.displayedHeight == preferred)
+        host.tabs.removeLast()
+        strip.refresh(host: host)
+        #expect(strip.displayedHeight == preferred)
+        #expect(MissionTabStrip.height == preferred)
+    }
+
     @Test func wheelScrollsOverflowingTabsHorizontally() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
@@ -45,11 +75,15 @@ import Testing
                                           wheel1: y, wheel2: x, wheel3: 0))
             return try #require(NSEvent(cgEvent: cg))
         }
+        let add = try #require(strip.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "New Tab" })
+        let fixed = add.frame
+        #expect(fixed.minX >= scroller.frame.maxX)
         let origin = scroller.contentView.bounds.minX
         scroller.scrollWheel(with: try wheel(-3, 0, units: .line))
         let wheelOrigin = scroller.contentView.bounds.minX
         #expect(wheelOrigin > origin)
         scroller.scrollWheel(with: try wheel(0, -30, units: .pixel))
+        #expect(add.frame == fixed)
         let horizontalOrigin = scroller.contentView.bounds.minX
         #expect(horizontalOrigin == wheelOrigin + 30)
         strip.scrollWheel(with: try wheel(25, 0, units: .pixel))
@@ -224,6 +258,18 @@ import Testing
             let raster = try #require(artwork.layer?.sublayers?.first { $0.contents != nil })
             #expect(raster.frame == artwork.bounds)
         }
+    }
+
+    @Test func sameNamedFoldersShowDistinctParents() {
+        func tab(_ id: Int, _ path: String) -> MissionTabStrip.Tab {
+            .init(id: id, title: "Clips", subtitle: "", symbol: "folder", picture: nil,
+                  isSelected: id == 1, isPinned: false, folderPath: path)
+        }
+        let a = tab(1, "/Volumes/West/Media/Clips")
+        let b = tab(2, "/Volumes/East/Media/Clips")
+        let c = tab(3, "/Volumes/West/Rushes/Clips")
+        #expect(MissionTabStrip.folderHints([a]).isEmpty)
+        #expect(MissionTabStrip.folderHints([a,b,c]) == [1: "West / Media", 2: "East / Media", 3: "Rushes"])
     }
 
     @Test func fullBleedTabsAtAllHeights() throws {

@@ -8,9 +8,20 @@ import Foundation
     }
 
     public enum IndexedSortField: Sendable {
-        case name, path, dateModified
+        case name, path, dateModified, size
     }
 
+    public struct IndexedFolder: Sendable, Equatable {
+        public let url: URL
+        public let bytes: UInt64?
+
+        public init(_ url: URL, bytes: UInt64? = nil) {
+            self.url = url
+            self.bytes = bytes
+        }
+    }
+
+    public typealias FolderLookup = @MainActor (String, IndexedSortField, Bool) async throws -> [IndexedFolder]
     public typealias IndexedLookup = @MainActor (String, IndexedSortField, Bool) async throws -> [URL]
 
     public private(set) var query = ""
@@ -86,7 +97,12 @@ import Foundation
                 try Task.checkCancellation()
                 switch scope {
                 case .indexed:
-                    let field: IndexedSortField = order == "date" ? .dateModified : order == "path" ? .path : .name
+                    let field: IndexedSortField = switch order {
+                    case "date": .dateModified
+                    case "path": .path
+                    case "size": .size
+                    default: .name
+                    }
                     results = try await indexedLookup(query, field, ascending)
                 case .local:
                     let snapshot = presentation()

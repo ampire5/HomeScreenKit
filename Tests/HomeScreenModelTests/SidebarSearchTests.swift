@@ -3,6 +3,17 @@ import Testing
 @testable import HomeScreenModel
 
 @MainActor @Suite struct SidebarSearchTests {
+    @Test func indexedSizeOrderReachesTheProvider() async {
+        let lookup = ControlledLookup()
+        let search = makeSearch(lookup)
+        search.submit("folder", scope: .indexed, requestID: 4, order: "size", ascending: false)
+        let call = await lookup.next()
+        #expect(call.field == .size)
+        #expect(!call.ascending)
+        call.result.resume(returning: [])
+        await search.task?.value
+    }
+
     @Test func localResultsRespectRequestedOrder() async {
         let root = URL(fileURLWithPath: "/Library", isDirectory: true)
         let first = root.appendingPathComponent("Folder 2", isDirectory: true)

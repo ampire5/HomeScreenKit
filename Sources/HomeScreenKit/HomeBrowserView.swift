@@ -13,14 +13,40 @@ public final class HomeBrowserView: NSView {
 
     /// The wanted photo slot width in points; the columns are the nearest count to it. The Cards and List styles take
     /// their size step from it (`GridMetrics.SizeStep`).
+    public var gridDensity = GridDensity.regular { didSet { if oldValue != gridDensity { reflow() } } }
+    public var mediaPresentation = MediaPresentation.posters {
+        didSet { if oldValue != mediaPresentation && (oldValue == .cinema || mediaPresentation == .cinema) { reflow() } }
+    }
+    private var cinemaRows: [Int: CGRect] = [:]
+    public var onTabPresentation: ((MediaPresentation) -> Void)?
+    var tabOrder: BrowserSort?
+    public var selectedVideoFields = ["codec","bitrate","resolution","transfer","rate","dimensions","size"] {
+        didSet { if oldValue != selectedVideoFields { tile() } }
+    }
+    public var minimalCards = false { didSet { if oldValue != minimalCards { tile() } } }
+
+    private func reflow() {
+        guard !usesPilotPresentation, let window, !live.isEmpty else { tile(); return }
+        let point = document.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let target = live.first { $0.value.frame.contains(point) }
+        let fallback = viewAnchor()
+        let focus = target.map { GridFocus(frame: $0.value.frame, pointerY: point.y, scrollY: scrollOffset) }
+        tile()
+        if let focus, let i = target?.key, let frame = gridFrame(for: i) {
+            scrollGrid(to: focus.offset(for: frame))
+        } else if let fallback, let i = indexByID[fallback.id], let frame = gridFrame(for: i) {
+            scrollGrid(to: frame.minY - fallback.offset)
+        }
+    }
+
     public var cardSize: CGFloat = 220 {
         didSet {
-            if cardSize != oldValue { tile(); publishPilotAppearance() }
+            if cardSize != oldValue { reflow(); publishPilotAppearance() }
             toolbar.show(cardSize: cardSize, range: cardSizeRange)
         }
     }
     /// The sizes the slider spans (the app's limits of `cardSize`).
-    public var cardSizeRange: ClosedRange<CGFloat> = 60...480 {
+    public var cardSizeRange: ClosedRange<CGFloat> = 60...960 {
         didSet {
             toolbar.show(cardSize: cardSize, range: cardSizeRange)
             refreshWorkspaceControls()
@@ -36,11 +62,13 @@ public final class HomeBrowserView: NSView {
     /// File View keeps the chosen caption position for either picture shape.
     /// Metadata display for File View cards. Toggling it leaves facts and viewing history in the listing.
     public var showsCardData = true {
-        didSet { if showsCardData != oldValue, usesFileViewAppearance { tile(); publishPilotAppearance() } }
+        didSet { if showsCardData != oldValue, usesFileViewAppearance || files.mediaKind == .video { tile(); publishPilotAppearance() } }
     }
-    private var showsInlineData: Bool { !usesFileViewAppearance || showsCardData }
+    public var videoMetadataOnHover = false { didSet { if oldValue != videoMetadataOnHover { tile() } } }
+    public var showsVideoDuration = true { didSet { if oldValue != showsVideoDuration { tile() } } }
+    private var showsInlineData: Bool { (!usesFileViewAppearance && files.mediaKind != .video) || showsCardData }
     private var shownNames: GridNames {
-        style == .square && !usesFileViewAppearance && (names == .below || names == .auto) ? .photo : names
+        files.mediaKind != .video && style == .square && !usesFileViewAppearance && (names == .below || names == .auto) ? .photo : names
     }
     /// What the files are (`FileStyle`: photos, or a video app's videos): their noun in the counts, their slot's shape
     /// and the length and progress on their pictures. Set before the first `show`; a change re-tiles.
@@ -286,7 +314,7 @@ public final class HomeBrowserView: NSView {
 
     private func updatePilotVisibility() {
         scroll.isHidden = usesPilotPresentation || page != nil || isShowingMessage
-        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
+        statusBar.isHidden = usesPilotPresentation || page != nil || statusRow.isHidden && pathRow.isHidden
         if usesPilotPresentation { workspaceControls?.isHidden = true }
         updateTopInset()
     }
@@ -304,10 +332,13 @@ public final class HomeBrowserView: NSView {
     // MARK: Read by the app
 
     public var location: BrowserLocation { history.current }
-    var isAtAppSource: Bool {
-        if case .source = location { return true }
+    // A host may opt specific sources into the same history as folders.
+    var fileTabSources: [String: (title: String, symbol: String)] = [:]
+    private func separateSource(_ target: BrowserLocation) -> Bool {
+        if case .source(let id) = target { return fileTabSources[id] == nil }
         return false
     }
+    var isAtAppSource: Bool { separateSource(location) }
     /// The last places or folder shown: where the app's "Folders" goes back to.
     public private(set) var lastBrowsed = BrowserLocation.places
 
@@ -434,6 +465,11 @@ public final class HomeBrowserView: NSView {
             metrics.wideFolderPosters = usesWideFolderPosters
             metrics.showsFolderPosterFacts = showsCardData
         }
+        if files.mediaKind == .video {
+            metrics.photoGap = filmstripCards ? 24 : 18
+        }
+        metrics.photoGap = gridDensity.gap(metrics.photoGap)
+        metrics.collectionGap = gridDensity.gap(metrics.collectionGap)
         return metrics
     }
 
@@ -444,8 +480,22 @@ public final class HomeBrowserView: NSView {
 
     private var usesWideFolderPosters: Bool { usesFileViewAppearance && shownStyle == .posters }
 
+    /// Wide filmstrip slots affect files only. The host still supplies their pictures.
+    public var filmstripCards = false {
+        didSet {
+            guard oldValue != filmstripCards else { return }
+            reflow()
+            if let id = selectedID, let i = visibleIndex(of: id), let frame = gridFrame(for: i) {
+                document.scrollToVisible(frame)
+            }
+        }
+    }
+
     private var gridPhotoAspect: CGFloat {
-        usesFileViewAppearance && style == .aspect && files.mediaKind == .photo ? 1.5 : files.aspect
+        if filmstripCards && shownStyle == .posters { return 5 }
+        // Mixed portrait, square and landscape files need a taller common row than a video poster.
+        if mediaPresentation == .cinema && shownStyle == .posters { return 1.2 }
+        return usesFileViewAppearance && style == .aspect && files.mediaKind == .photo ? 1.5 : files.aspect
     }
 
     /// The photo columns at the grid's width now (also where there are no photos: the steps are the same).
@@ -509,10 +559,37 @@ public final class HomeBrowserView: NSView {
         return containerCount > 0 && containerCount < entries.count
     }
 
+    // Only materialize rows touching the live pool. Caption baselines and scroll offsets
+    // keep the ordinary grid height while neighbouring photos share width by aspect.
+    private func composeCinemaRow(_ slot: Int) {
+        let box = grid.frame(of: slot)
+        var first = slot
+        while first > 0 && grid.frame(of: first - 1).minY == box.minY { first -= 1 }
+        var ratios: [CGFloat] = []
+        var end = first
+        while end < grid.count && grid.frame(of: end).minY == box.minY {
+            let facts = item(for: entries[end + gridEntryOffset]).facts
+            if let w = facts?.width, let h = facts?.height, w > 0, h > 0 {
+                ratios.append(min(3, max(0.55, CGFloat(w) / CGFloat(h))))
+            } else { ratios.append(gridPhotoAspect) }
+            end += 1
+        }
+        let start = grid.frame(of: first).minX
+        let gap = grid.metrics.photoGap
+        let unit = (grid.frame(of: end - 1).maxX - start - CGFloat(ratios.count - 1) * gap) / ratios.reduce(0, +)
+        var x = start
+        for (offset, ratio) in ratios.enumerated() {
+            let right = x + ratio * unit
+            cinemaRows[first + offset] = CGRect(x: x.rounded(), y: box.minY,
+                width: max(1, right.rounded() - x.rounded()), height: box.height)
+            x = right + gap
+        }
+    }
+
     private func gridFrame(for index: Int) -> CGRect? {
         let slot = index - gridEntryOffset
         guard slot >= 0, slot < grid.count else { return nil }
-        return grid.frame(of: slot)
+        return cinemaRows[slot] ?? grid.frame(of: slot)
     }
     /// What the filter group and the name field leave of the listing.
     private(set) var filter: BrowserFilter { get { collection.filter } set { collection.filter = newValue } }
@@ -569,28 +646,61 @@ public final class HomeBrowserView: NSView {
         if showsFolderSectionControls, window?.toolbar?.isVisible != true { return 0 }
         return window?.toolbar != nil ? safeAreaInsets.top : Self.defaultTopInset
     }
-    var topInset: CGFloat { toolbarInset + (fileTabStripTop == nil ? 0 : FileTabStrip.height) }
+    private var gridTools: HomeGridTools?
+    private var gridToolsHeight: CGFloat = 0
+    private var gridToolsDirty = false
+    private var tabsBottom: CGFloat { toolbarInset + (fileTabHeight?.constant ?? 0) }
+    var topInset: CGFloat { tabsBottom + gridToolsHeight }
+
+    /// Called before attaching the window toolbar.
+    public func useGridToolbar() {
+        guard gridTools == nil else { return }
+        gridTools = HomeGridTools(browser: toolbar)
+        toolbar.gridChanged = { [weak self] in
+            self?.gridToolsDirty = true
+            self?.needsLayout = true
+        }
+        toolbar.gridChanged?()
+    }
+
+    public func setGridToolbarHidden(_ hidden: Bool) {
+        guard gridToolsHidden != hidden else { return }
+        gridToolsHidden = hidden
+        gridToolsDirty = true
+        needsLayout = true
+    }
+    private var gridToolsHidden = false
     private var fileTabStripTop: NSLayoutConstraint?
     private lazy var scrollTop = scroll.topAnchor.constraint(equalTo: topAnchor)
     private var showsFileTabStrip: Bool { fileTabStripTop != nil }
     /// With tabs, the scroll view starts below the strip. Without tabs, reserve space inside the document for the
     /// floating toolbar. These are document coordinates, independent of the browser content's top inset.
-    var gridTop: CGFloat { showsFileTabStrip || usesFileViewAppearance ? 8 : topInset }
-    var gridOverlayTop: CGFloat { showsFileTabStrip || usesFileViewAppearance ? 0 : topInset }
+    var gridTop: CGFloat { gridTools != nil || showsFileTabStrip || usesFileViewAppearance ? 8 : topInset }
+    var gridOverlayTop: CGFloat { gridTools != nil || showsFileTabStrip || usesFileViewAppearance ? 0 : topInset }
     /// Session offsets written by older builds include the chrome above the document.
     private var savedAnchorInset: CGFloat { showsFileTabStrip ? topInset - 8 : 0 }
 
-    func installFileTabStrip(_ strip: FileTabStrip?) {
+    private var fileTabHeight: NSLayoutConstraint?
+
+    func resizeFileTabs(_ height: CGFloat) {
+        fileTabHeight?.constant = height
+        updateTopInset()
+    }
+
+    func installFileTabStrip(_ strip: NSView?, height: CGFloat = FileTabStrip.height) {
+        fileTabHeight = nil
         fileTabStripTop = nil
         if let strip {
             strip.translatesAutoresizingMaskIntoConstraints = false
             addSubview(strip, positioned: .below, relativeTo: loading)
             let top = strip.topAnchor.constraint(equalTo: topAnchor, constant: toolbarInset)
             fileTabStripTop = top
+            let size = strip.heightAnchor.constraint(equalToConstant: height)
+            fileTabHeight = size
             NSLayoutConstraint.activate([
                 top, strip.leadingAnchor.constraint(equalTo: leadingAnchor),
                 strip.trailingAnchor.constraint(equalTo: trailingAnchor),
-                strip.heightAnchor.constraint(equalToConstant: FileTabStrip.height),
+                size,
             ])
         }
         updateTopInset()
@@ -598,6 +708,16 @@ public final class HomeBrowserView: NSView {
 
     /// The toolbar for the window of the app to show while Home is on screen (`window.toolbar = browser.nsToolbar`).
     public var nsToolbar: NSToolbar { toolbar.nsToolbar }
+
+    /// Install once per browser. The host owns the current mode and its persistence.
+    public func configureVideoCards(_ options: [(symbol: String, label: String, tip: String)],
+                                    selected: Int, choose: @escaping (Int) -> Void) {
+        toolbar.fitPreviews(width: bounds.width)
+        toolbar.configurePreviews(options, selected: selected, choose: choose)
+    }
+    public func setVideoDetailsMenu(_ menu: NSMenu) { toolbar.detailsMenu = menu }
+    public func showVideoCards(_ visible: Bool) { toolbar.showPreviews(visible) }
+    public func selectVideoCards(_ index: Int) { toolbar.selectPreview(index) }
 
     /// The window's title and subtitle for the folder on screen (its name, and the count line under it), as the app
     /// shows them in the window: set whenever either changes.
@@ -613,9 +733,25 @@ public final class HomeBrowserView: NSView {
 
     private func updateTopInset() {
         if let top = fileTabStripTop, top.constant != toolbarInset { top.constant = toolbarInset }
+        if let gridTools {
+            if gridToolsDirty && !gridToolsHidden {
+                gridToolsDirty = false
+                gridTools.refreshBrowser()
+            }
+            let visible = !gridToolsHidden && !gridTools.groups.isEmpty
+            if visible {
+                let end = gridTools.arrange(in: self, from: 16, to: bounds.width - 16, top: tabsBottom)
+                gridToolsHeight = end.y + 44 - tabsBottom
+            } else {
+                gridToolsHeight = 0
+                if gridToolsHidden {
+                    for view in gridTools.groups { view.isHidden = true }
+                }
+            }
+        }
         let inset = topInset
         let headerHeight = updateWorkspaceControls(inset: inset)
-        let ownsViewportTop = showsFileTabStrip || usesFileViewAppearance
+        let ownsViewportTop = gridTools != nil || showsFileTabStrip || usesFileViewAppearance
         if scroll.automaticallyAdjustsContentInsets == ownsViewportTop {
             scroll.automaticallyAdjustsContentInsets = !ownsViewportTop
         }
@@ -685,6 +821,81 @@ public final class HomeBrowserView: NSView {
     var gridWidth: CGFloat = 0
     /// The cards on screen by entry index, and the ones put aside (a pool for each kind).
     private var live: [Int: GridCard] = [:]
+    public var usesMetalPosters = false {
+        didSet { if oldValue != usesMetalPosters { updatePosters() } }
+    }
+    /// Opt-in preview gestures. Return false to keep normal folder and file activation.
+    public var onPreview: ((BrowserEntry) -> Bool)?
+    public var onPreviewViewport: (([BrowserEntry]) -> Void)?
+    public var onPreviewPointer: ((String, CGFloat?) -> Void)? {
+        didSet {
+            for case let card as PhotoCard in live.values { card.onPreviewPointer = onPreviewPointer }
+            for card in photoPool { card.onPreviewPointer = onPreviewPointer }
+        }
+    }
+
+    /// The resident poster, without requesting an image or changing selection.
+    public func previewPicture(_ id: String) -> CGImage? { card(for: id)?.image }
+
+    public func previewRect(_ id: String) -> CGRect? {
+        guard let i = visibleIndex(of: id), let card = live[i] as? PhotoCard else { return nil }
+        return card.convert(card.pictureRect, to: nil)
+    }
+
+    /// The host owns this overlay. Recycling a card always detaches it.
+    public func attachPreview(_ layer: CALayer?, to id: String) {
+        guard let i = visibleIndex(of: id), let card = live[i] as? PhotoCard else { return }
+        card.previewOverlay = layer
+    }
+
+    private func preview(at point: NSPoint) -> Bool {
+        guard onPreview != nil else { return false }
+        let local = document.convert(point, from: nil)
+        guard let i = live.first(where: { $0.value.frame.contains(local) && $0.value is PhotoCard })?.key,
+              entries.indices.contains(i) else { return false }
+        return preview(entries[i])
+    }
+
+    private func preview(_ entry: BrowserEntry) -> Bool {
+        guard entry.isFile, !entry.isDimmed, let onPreview else { return false }
+        select(id: entry.id, scrolls: false)
+        return onPreview(entry)
+    }
+
+    private var posterPlane: PosterPlane?
+    private var posterUpdateQueued = false
+
+    /// One visible-set pass for a batch of cached deliveries.
+    private func schedulePosters() {
+        guard usesMetalPosters, !posterUpdateQueued else { return }
+        posterUpdateQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, posterUpdateQueued else { return }
+            posterUpdateQueued = false
+            updatePosters()
+        }
+    }
+
+    public var isShowingMetalPosters: Bool { posterPlane?.isHidden == false }
+    private func updatePosters() {
+        if let notify = onPreviewViewport {
+            let visible = cardsVisibleRect
+            let active = isWindowVisible && !scroll.isHiddenOrHasHiddenAncestor && tab.phase != .closed
+            notify(active ? live.keys.sorted().compactMap { i in
+                guard entries.indices.contains(i), let card = live[i] as? PhotoCard,
+                      card.frame.intersects(visible), !card.isHidden else { return nil }
+                return entries[i]
+            } : [])
+        }
+        guard usesMetalPosters, tab.phase != .closed, !usesPilotPresentation, isWindowVisible, !scroll.isHiddenOrHasHiddenAncestor,
+              let window else { posterPlane?.pause(); return }
+        if posterPlane == nil {
+            guard live.values.contains(where: { $0 is PhotoCard && $0.image != nil }) else { return }
+            posterPlane = PosterPlane(document: document)
+            posterPlane?.request = { [weak self] in self?.updatePosters() }
+        }
+        posterPlane?.update(live, visible: cardsVisibleRect, scale: window.backingScaleFactor)
+    }
     private var photoPool: [PhotoCard] = []
     private var collectionPool: [CollectionCard] = []
     private var posterPool: [PosterCard] = []
@@ -741,6 +952,7 @@ public final class HomeBrowserView: NSView {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = document
+        scroll.onPreview = { [weak self] point in self?.preview(at: point) ?? false }
         scroll.onResize = { [weak self] step in self?.onResize?(step) }
         scroll.onUserScroll = { [weak self] in self?.dropRestore() }
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -891,7 +1103,7 @@ public final class HomeBrowserView: NSView {
         if hasShown, location == self.location, hasComplete, page == nil, !isShowingMessage {
             return refresh(selecting: selecting)
         }
-        if isAtAppSource, case .source = location {
+        if isAtAppSource, separateSource(location) {
             rememberPlace()
             history.go(to: location)
         } else if isAtAppSource, var navigation = onEnterFileTab?() {
@@ -904,7 +1116,7 @@ public final class HomeBrowserView: NSView {
             if let anchor { navigation.anchor = anchor }
             activateFileTab(navigation, selecting: selecting)
             return
-        } else if case .source = location, let onLeaveFileTab {
+        } else if separateSource(location), let onLeaveFileTab {
             onLeaveFileTab()
             history = BrowserHistory(start: location)
             hasShown = true
@@ -973,6 +1185,7 @@ public final class HomeBrowserView: NSView {
     /// The window closes: no more listing, timers or toasts.
     public func stop() {
         generation += 1
+        posterPlane?.pause()
         tab.transition(to: .closed)
         loadingTask?.cancel()
         toast?.hide()
@@ -1085,7 +1298,9 @@ public final class HomeBrowserView: NSView {
             self.toolbar.show(subtitle: "Loading…")
         }
         if case .source(let id) = location { info = source?.info(for: id) } else { info = nil; lastBrowsed = location }
-        collection.beginOrder(source?.sort(for: location) ?? .standard)
+        let savedOrder: BrowserSort?
+        if case .folder = location { savedOrder = tabOrder } else { savedOrder = nil }
+        collection.beginOrder(savedOrder ?? source?.sort(for: location) ?? .standard)
         cardStyle = source?.cardStyle(for: location) ?? .posters
         tab.cards.resetSummaries()
         givenUp = []
@@ -1158,17 +1373,23 @@ public final class HomeBrowserView: NSView {
     private func showPage(_ new: NSView?) {
         if let page, page !== new { page.isHidden = true }
         page = new
+        pageTop = nil
         if let new {
             if new.superview !== self {
                 new.removeFromSuperview()
                 new.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(new, positioned: .below, relativeTo: loading)
-                let top = new.topAnchor.constraint(equalTo: topAnchor, constant: topInset)
-                pageTop = top
                 NSLayoutConstraint.activate([
                     new.leadingAnchor.constraint(equalTo: leadingAnchor), new.trailingAnchor.constraint(equalTo: trailingAnchor),
-                    top, new.bottomAnchor.constraint(equalTo: bottomAnchor),
+                    new.bottomAnchor.constraint(equalTo: bottomAnchor),
                 ])
+            }
+            if let existing = constraints.first(where: { $0.firstItem === new && $0.firstAttribute == .top }) {
+                pageTop = existing
+                if existing.constant != topInset { existing.constant = topInset }
+            } else {
+                pageTop = new.topAnchor.constraint(equalTo: topAnchor, constant: topInset)
+                pageTop?.isActive = true
             }
             new.isHidden = false
             window?.makeFirstResponder(new)
@@ -1305,6 +1526,8 @@ public final class HomeBrowserView: NSView {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.maximumNumberOfLines = 1
+        // A long selected name must truncate before the split view grows the window.
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusRow.addSubview(statusLabel)
         let line = NSBox()
@@ -1332,7 +1555,7 @@ public final class HomeBrowserView: NSView {
             statusRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
             statusRow.heightAnchor.constraint(equalToConstant: 24),
             statusLabel.leadingAnchor.constraint(equalTo: statusRow.leadingAnchor, constant: 20),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusRow.trailingAnchor, constant: -20),
+            statusLabel.trailingAnchor.constraint(equalTo: statusRow.trailingAnchor, constant: -20),
             statusLabel.centerYAnchor.constraint(equalTo: statusRow.centerYAnchor),
         ])
     }
@@ -1357,17 +1580,17 @@ public final class HomeBrowserView: NSView {
         statusLabel.stringValue = status
         statusLabel.toolTip = status.isEmpty ? nil : status
         statusRow.isHidden = statusLabel.stringValue.isEmpty
-        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
+        statusBar.isHidden = usesPilotPresentation || page != nil || statusRow.isHidden && pathRow.isHidden
     }
 
     /// The path bar from the crumbs: under a folder and the places, not on a source's page.
     private func updatePathBar() {
-        let crumbs = info == nil && showsPathBar ? path() : []
+        let crumbs = gridTools == nil && info == nil && showsPathBar ? path() : []
         pathLocations = crumbs.map(\.location)
         guard hasStatusBar || !crumbs.isEmpty else { return }
         installStatusBar()
         pathRow.isHidden = crumbs.isEmpty || toolbar.embeddedSearch != nil
-        statusBar.isHidden = usesPilotPresentation || statusRow.isHidden && pathRow.isHidden
+        statusBar.isHidden = usesPilotPresentation || page != nil || statusRow.isHidden && pathRow.isHidden
         guard !crumbs.isEmpty else { return }
         pathControl.pathItems = crumbs.indices.map { i in
             let item = NSPathControlItem()
@@ -1739,6 +1962,7 @@ public final class HomeBrowserView: NSView {
     /// skeleton, and the waiting cards in view, the first `shimmerCap` of them in the grid's order (the margin's and
     /// the pool's keep still).
     private func updateMotion() {
+        updatePosters()
         let onScreen = !usesPilotPresentation && isWindowVisible && !isHiddenOrHasHiddenAncestor
         loading.mayMove = onScreen
         skeleton.mayMove = onScreen
@@ -1916,7 +2140,9 @@ public final class HomeBrowserView: NSView {
     func sortKeyChosen(_ key: BrowserSort.Key) {
         guard sortKeys.contains(key) else { return }
         let before = shownSort
-        source?.setSort(collection.chooseSort(key), for: location)
+        let choice = collection.chooseSort(key)
+        if onTabPresentation != nil, case .folder = location { tabOrder = choice }
+        source?.setSort(choice, for: location)
         toolbar.show(sort: sort, keys: sortKeys)
         listHeader?.sort = sort
         refreshWorkspaceControls()
@@ -1937,7 +2163,10 @@ public final class HomeBrowserView: NSView {
 
     private func updateBar() {
         if let info {
-            toolbar.show(title: info.title)
+            if !isAtAppSource && (history.canGoBack || history.canGoForward) {
+                toolbar.show(path: [(info.title, location)], canBack: history.canGoBack,
+                             canForward: history.canGoForward, canUp: false)
+            } else { toolbar.show(title: info.title) }
         } else {
             toolbar.show(path: path(), canBack: history.canGoBack, canForward: history.canGoForward,
                          canUp: location != .places)
@@ -1949,6 +2178,7 @@ public final class HomeBrowserView: NSView {
         toolbar.showRecursive(available: canIncludeSubfolders, active: includesSubfolders)
         toolbar.show(controls: page == nil)
         showCardSwitch()
+        if gridTools != nil { updateTopInset() }
     }
 
 
@@ -2036,7 +2266,7 @@ public final class HomeBrowserView: NSView {
 
     // MARK: Selection
 
-    func select(id: String, scrolls: Bool = true) {
+    public func select(id: String, scrolls: Bool = true) {
         changeSelection(.single, id: id, scrolls: scrolls)
     }
 
@@ -2122,6 +2352,9 @@ public final class HomeBrowserView: NSView {
     }
 
     private func clicked(_ id: String, middle: Bool, flags: NSEvent.ModifierFlags, clickCount: Int) {
+        let modifiers = flags.intersection([.command, .shift, .control, .option])
+        if (modifiers.isEmpty && middle || modifiers == .option),
+           let i = visibleIndex(of: id), preview(entries[i]) { return }
         let action = BrowserCardCommand(multiple: allowsMultipleSelection, middle: middle,
             command: flags.contains(.command), shift: flags.contains(.shift), double: clickCount > 1,
             otherModifiers: !flags.intersection([.option, .control]).isEmpty)
@@ -2259,6 +2492,7 @@ public final class HomeBrowserView: NSView {
     public override func setFrameSize(_ newSize: NSSize) {
         let changedWidth = newSize.width != frame.width
         super.setFrameSize(newSize)
+        if changedWidth { toolbar.fitPreviews(width: newSize.width) }
         if changedWidth, workspaceControls?.isHidden == false { updateTopInset() }
     }
 
@@ -2319,8 +2553,12 @@ public final class HomeBrowserView: NSView {
         if showsListHeader { metrics.top += ListHeader.height }
         // The header remains when its rows are absent from GridLayout.
         if gridEntryOffset > 0 { metrics.top += metrics.headerHeight }
-        grid = GridLayout(sections: sections, width: width, target: cardSize, names: shownNames, style: shownStyle,
-                          fileAspect: gridPhotoAspect, factsLine: files.factsLine && showsInlineData, metrics: metrics)
+        let strips = filmstripCards && shownStyle == .posters
+        let target = strips ? max(cardSize * 2.8, 420) : cardSize
+        grid = GridLayout(sections: sections, width: width, target: target, names: minimalCards ? .off : shownNames, style: shownStyle,
+                          fileAspect: gridPhotoAspect, video: files.mediaKind == .video, filmstrip: strips,
+                          factsLine: files.factsLine && showsInlineData, metrics: metrics)
+        cinemaRows.removeAll(keepingCapacity: true)
         // At least the view's height less the inset AppKit gives the scroll view under the toolbar: as tall as the
         // whole view, a grid that fits scrolled by that inset and kept a legacy scroller (a mouse plugged in).
         let insets = scroll.contentInsets
@@ -2381,10 +2619,20 @@ public final class HomeBrowserView: NSView {
             let slot = i - gridEntryOffset
             let section = grid.section(of: slot)
             if let photo = card as? PhotoCard {
-                photo.style = style
+                photo.style = filmstripCards && shownStyle == .posters ? .square : style
                 // `auto`: under the picture where the slots are wide enough, else the band on hover.
-                photo.names = shownNames == .auto && grid.namesBelow(inSection: section) ? .below : shownNames
+                photo.names = minimalCards ? .auto : shownNames == .auto && grid.namesBelow(inSection: section) ? .below : shownNames
+                if mediaPresentation == .cinema && shownStyle == .posters {
+                    if cinemaRows[slot] == nil { composeCinemaRow(slot) }
+                    photo.cinemaHeight = grid.pictureFrame(of: slot).height
+                } else { photo.cinemaHeight = nil }
                 photo.aspect = gridPhotoAspect
+                photo.metadataFields = selectedVideoFields
+                photo.minimal = minimalCards
+                photo.metadataOnHover = videoMetadataOnHover || (minimalCards && showsCardData)
+                photo.showsDuration = showsVideoDuration
+                photo.caption = grid.videoCaption(inSection: section)
+                photo.videoCard = files.mediaKind == .video
                 photo.showsFacts = files.facts && showsInlineData
                 photo.showsFactsLine = files.factsLine && showsInlineData
                 photo.showsNames = grid.showsNames(inSection: section)
@@ -2403,7 +2651,7 @@ public final class HomeBrowserView: NSView {
                 row.selectedColumns = availableTableColumns
             }
             // Straight to the slot: a view's frame animates only in an animation group that allows it (the sidebar's).
-            card.frame = grid.frame(of: slot)
+            card.frame = cinemaRows[slot] ?? grid.frame(of: slot)
         }
         if newlyConfigured {
             lastWanted = []
@@ -2454,7 +2702,7 @@ public final class HomeBrowserView: NSView {
         card.isHidden = true
         (card as? FolderCard)?.mayShimmer = false
         card.image = nil
-        if let photo = card as? PhotoCard { photoPool.append(photo) }
+        if let photo = card as? PhotoCard { photo.previewOverlay = nil; photoPool.append(photo) }
         if let collection = card as? CollectionCard { collectionPool.append(collection) }
         if let poster = card as? PosterCard { posterPool.append(poster) }
         if let compact = card as? CompactCard { compactPool.append(compact) }
@@ -2663,6 +2911,7 @@ public final class HomeBrowserView: NSView {
 
     private func makePhoto() -> PhotoCard {
         let card = PhotoCard(item: HomeCardItem(id: "", title: "", tooltip: "", symbol: "photo"))
+        card.onPreviewPointer = onPreviewPointer
         document.addSubview(card)
         return card
     }
@@ -2933,6 +3182,7 @@ public final class HomeBrowserView: NSView {
     public func setFacts(_ new: [String: FileFacts]) {
         guard !new.isEmpty else { return }
         tab.cards.setFacts(new)
+        if mediaPresentation == .cinema && !usesPilotPresentation { tile() }
         for id in imageDemand.request.ids where new[id] != nil { patchPilot(id) }
         if let selectedID, new[selectedID] != nil { reportSelection() }
         for (i, card) in live where new[card.item.id] != nil && entries.indices.contains(i) {
@@ -2945,6 +3195,7 @@ public final class HomeBrowserView: NSView {
     public var selectedCardPicture: CGImage? {
         usesPilotPresentation ? pilotSelectionImage : selectedID.flatMap { card(for: $0)?.image }
     }
+    var onTabPicture: ((String, CGImage) -> Void)?
     public var onSelectedCardPicture: ((CGImage?) -> Void)?
 
     /// A card's picture; one not on screen now is ignored.
@@ -2959,6 +3210,8 @@ public final class HomeBrowserView: NSView {
         guard let card = card(for: id) else { return }
         let waited = (card as? FolderCard)?.isWaiting == true
         card.image = image
+        if card is PhotoCard { schedulePosters() }
+        if let image { onTabPicture?(id, image) }
         if id == selectedID { onSelectedCardPicture?(image) }
         if waited, (card as? FolderCard)?.isWaiting == false { updateMotion() }
     }

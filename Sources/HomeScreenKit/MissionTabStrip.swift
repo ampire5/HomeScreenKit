@@ -15,12 +15,16 @@ import HomeScreenModel
     func toggleTabPin(_ id: Int)
     func closeTab(_ id: Int)
     func moveTab(_ id: Int, from source: any MissionTabHost, gap: Int) -> Bool
+    var allowsDetaching: Bool { get }
     func detachTab(_ id: Int, at point: NSPoint)
     func acceptsTabWindow(_ window: NSWindow) -> Bool
 }
 
+public extension MissionTabHost { var allowsDetaching: Bool { true } }
+
 /// The strip reflects the tab order supplied by the window coordinator.
 @MainActor public final class MissionTabStrip: NSView {
+    public var overviewHint = "Press T or pinch in"
     /// Keep accessibility names and actions even when the host hides artwork captions.
     public var showsCaptions = true {
         didSet {
@@ -142,11 +146,6 @@ import HomeScreenModel
         return true
     }
 
-    private func updateHeight() {
-        guard !resizing else { return }
-        displayHeight(Self.height)
-    }
-
     /// A photo tab keeps its subject centered even when the filmstrip has
     /// no decoded neighbors. Absence of this value selects normal cover layout.
     public struct PhotoContext {
@@ -163,6 +162,7 @@ import HomeScreenModel
         public let id: Int
         public let title: String
         public let subtitle: String
+        public let folderPath: String?
         public let symbol: String
         public let picture: CGImage?
         public let photoContext: PhotoContext?
@@ -170,16 +170,41 @@ import HomeScreenModel
         public let isPinned: Bool
 
         public init(id: Int, title: String, subtitle: String, symbol: String, picture: CGImage?,
-                    isSelected: Bool, isPinned: Bool, photoContext: PhotoContext? = nil) {
+                    isSelected: Bool, isPinned: Bool, photoContext: PhotoContext? = nil, folderPath: String? = nil) {
             self.id = id
             self.title = title
             self.subtitle = subtitle
+            self.folderPath = folderPath
             self.symbol = symbol
             self.picture = picture
             self.photoContext = photoContext
             self.isSelected = isSelected
             self.isPinned = isPinned
         }
+    }
+
+    /// Show only the shortest distinct parent suffix. Comparing path strings
+    /// avoids resolving aliases or waking a mounted share on the main thread.
+    static func folderHints(_ tabs: [Tab]) -> [Int: String] {
+        var result: [Int: String] = [:]
+        let groups = Dictionary(grouping: tabs.filter { $0.folderPath != nil }) { $0.title.lowercased() }
+        for group in groups.values where group.count > 1 {
+            let parents = Dictionary(grouping: group) { tab in
+                Array((tab.folderPath ?? "").split(separator: "/").dropLast())
+            }
+            for (path, same) in parents {
+                var n = 1
+                while n < path.count && parents.keys.contains(where: { $0 != path && $0.suffix(n) == path.suffix(n) }) { n += 1 }
+                var part = path.isEmpty ? "/" : path.suffix(n).joined(separator: " / ")
+                if n == path.count && parents.keys.contains(where: { $0.count > n && $0.suffix(n) == path.suffix(n) }) {
+                    part = "/" + part
+                }
+                for (index, tab) in same.enumerated() {
+                    result[tab.id] = same.count == 1 ? part : "№\(index + 1) · " + part
+                }
+            }
+        }
+        return result
     }
 
     private final class TabScrollView: NSScrollView {
@@ -194,7 +219,7 @@ import HomeScreenModel
     private let previous = MissionTabStrip.tool("chevron.left", "Scroll Tabs Left")
     private let next = MissionTabStrip.tool("chevron.right", "Scroll Tabs Right")
     private let add = MissionTabStrip.tool("plus", "New Tab")
-    private let overview = OverviewButton(frame: .zero)
+    private let overview = NSButton(frame: .zero)
     private var chips: [Int: TabChip] = [:]
     private var order: [Int] = []
     private var selected: Int?
@@ -221,18 +246,22 @@ import HomeScreenModel
                                  (add, #selector(addTab)), (overview, #selector(showOverview))] {
             button.target = self
             button.action = action
-            if button === add {
-                row.addSubview(button)
-            } else {
-                addSubview(button)
-            }
+            addSubview(button)
         }
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab")?
+            .withSymbolConfiguration(.init(pointSize: 24, weight: .medium))
+        add.imageScaling = .scaleNone
+        overview.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 19, weight: .medium))
+        overview.imagePosition = .imageLeading
+        overview.imageScaling = .scaleNone
+        overview.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
         for button in [add, overview] {
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 9
-            button.layer?.borderWidth = 1
-            button.layer?.backgroundColor = Self.ink(37, 39, 46).cgColor
-            button.layer?.borderColor = Self.ink(55, 60, 72).cgColor
+            button.bezelStyle = .glass
+            button.borderShape = .capsule
+            button.isBordered = true
+            button.controlSize = .large
+            button.contentTintColor = nil
         }
         registerForDraggedTypes([MissionTabButton.type])
         marker.wantsLayer = true
@@ -240,7 +269,6 @@ import HomeScreenModel
         marker.isHidden = true
         addSubview(marker)
         addSubview(resizeEdge)
-        overview.isBordered = false
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(pinchOverview(_:))))
     }
 
@@ -255,12 +283,13 @@ import HomeScreenModel
         // A thumbnail may arrive during a resize. Keep the current artwork and
         // card membership for the gesture, then apply the current model once.
         if resizing { refreshAfterResize = true; return }
-        updateHeight()
+        displayHeight(Self.height)
         apply(host.tabs)
     }
 
     /// Cards retain their controls and focus across a title, selection or thumbnail update.
     public func apply(_ tabs: [Tab]) {
+        let hints = Self.folderHints(tabs)
         let newOrder = tabs.map(\.id)
         let newSelected = tabs.first(where: \.isSelected)?.id
         if newOrder != order {
@@ -293,12 +322,12 @@ import HomeScreenModel
                     tabToReveal = tab.id
                 }
             }
-            chip.apply(tab, canClose: tabs.count > 1 && !tab.isPinned)
+            chip.apply(tab, hint: hints[tab.id], canClose: tabs.count > 1 && !tab.isPinned)
         }
         let title = "Tab Overview (\(tabs.count) Tabs)"
         overview.title = "\(tabs.count)"
         overview.setAccessibilityLabel(title)
-        overview.toolTip = "\(title)\nPress T or pinch in"
+        overview.toolTip = overviewHint.isEmpty ? title : "\(title)\n\(overviewHint)"
     }
 
     public override func layout() {
@@ -309,17 +338,21 @@ import HomeScreenModel
         let arrowHeight = min(45, cardHeight)
         let arrowY = (bounds.height - arrowHeight) / 2
         previous.frame = NSRect(x: outer, y: arrowY, width: 25, height: arrowHeight)
-        let overviewWidth: CGFloat = bounds.width < 365 ? 36 : 54
-        let overviewHeight = min(38, cardHeight)
-        overview.frame = NSRect(x: bounds.width - outer - overviewWidth, y: (bounds.height - overviewHeight) / 2,
-                                width: overviewWidth, height: overviewHeight)
-        next.frame = NSRect(x: overview.frame.minX - gap - 25, y: arrowY, width: 25, height: arrowHeight)
-        // The 9 pt margin below the cards is the resize target across the entire strip.
-        resizeEdge.frame = NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 8)
-        scroller.frame = NSRect(x: previous.frame.maxX + gap, y: floor((bounds.height - cardHeight) / 2),
-                                width: max(0, next.frame.minX - previous.frame.maxX - gap * 2), height: cardHeight)
+        let buttonHeight = min(56, max(0, bounds.height - 8))
+        let buttonY = floor((bounds.height - buttonHeight) / 2)
+        let overviewWidth = max(84, ceil(overview.intrinsicContentSize.width))
+        overview.frame = NSRect(x: bounds.width - outer - overviewWidth, y: buttonY,
+                                width: overviewWidth, height: buttonHeight)
+        add.frame = NSRect(x: overview.frame.minX - gap - 68, y: buttonY, width: 68, height: buttonHeight)
+        next.frame = NSRect(x: add.frame.minX - gap - 25, y: arrowY, width: 25, height: arrowHeight)
+        // Keep the lower edge of both buttons clickable in the compact strip.
+        resizeEdge.frame = NSRect(x: bounds.minX, y: bounds.minY, width: max(0, add.frame.minX), height: 8)
+        let left = previous.frame.maxX + gap
+        let right = next.frame.minX - gap
+        scroller.frame = NSRect(x: left, y: floor((bounds.height - cardHeight) / 2),
+                                width: max(0, right - left), height: cardHeight)
         let desired = Self.cardSize(stripHeight: bounds.height).width
-        let width = min(max(145, scroller.contentView.bounds.width - 52), desired.rounded())
+        let width = min(max(145, scroller.contentView.bounds.width), desired.rounded())
         var x: CGFloat = 0
         var pinned = false
         for id in order {
@@ -329,15 +362,11 @@ import HomeScreenModel
             pinned = chip.pinned
             x = chip.frame.maxX + 8
         }
-        add.frame = NSRect(x: x, y: 0, width: 44, height: cardHeight)
-        row.frame = NSRect(x: 0, y: 0, width: add.frame.maxX, height: cardHeight)
+        row.frame = NSRect(x: 0, y: 0, width: max(0, x - 8), height: cardHeight)
         if let tabToReveal, scroller.frame.width > 0 {
             self.tabToReveal = nil
             if let chip = chips[tabToReveal] {
-                let lastTabAndAdd = chip.frame.union(add.frame)
-                let target = tabToReveal == order.last && lastTabAndAdd.width <= scroller.contentView.bounds.width
-                    ? lastTabAndAdd : chip.frame
-                _ = row.scrollToVisible(target)
+                _ = row.scrollToVisible(chip.frame)
             }
         }
         scroll(to: scroller.contentView.bounds.minX)
@@ -369,7 +398,7 @@ import HomeScreenModel
             marker.isHidden = true
             return []
         }
-        let x = gap == order.count ? add.frame.minX : (chips[order[gap]]?.frame.minX ?? 0)
+        let x = gap == order.count ? row.bounds.maxX : (chips[order[gap]]?.frame.minX ?? 0)
         let here = convert(NSPoint(x: x, y: 0), from: row).x
         marker.frame = NSRect(x: min(scroller.frame.maxX - 3, max(scroller.frame.minX, here - 2)),
                               y: scroller.frame.minY, width: 3, height: scroller.frame.height)
@@ -623,7 +652,7 @@ import HomeScreenModel
         button.isBordered = false
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.imagePosition = .imageOnly
-        button.contentTintColor = ink(162, 193, 230)
+        button.contentTintColor = NSColor(white: 1, alpha: 0.90)
         button.setAccessibilityLabel(label)
         button.toolTip = label
         return button
@@ -665,7 +694,7 @@ import HomeScreenModel
             item.isEnabled = enabled
         }
         add(tab.isPinned ? "Unpin Tab" : "Pin Tab", #selector(pinFromMenu(_:)))
-        add("Move Tab to New Window", #selector(detachFromMenu(_:)), enabled: tabs.count > 1)
+        if host.allowsDetaching { add("Move Tab to New Window", #selector(detachFromMenu(_:)), enabled: tabs.count > 1) }
         menu.addItem(.separator())
         add("Close Tab", #selector(closeFromMenu(_:)), enabled: tabs.count > 1 && !tab.isPinned)
         return menu
@@ -746,7 +775,7 @@ import HomeScreenModel
         monitor = nil
         defer { draggedHost = nil; draggedOwner = nil; draggedTab = nil }
         guard operation.isEmpty, !cancelled, NSEvent.pressedMouseButtons & 1 == 0,
-              let host = draggedHost, host.dragDomain != nil, let window = host.window,
+              let host = draggedHost, host.allowsDetaching, host.dragDomain != nil, let window = host.window,
               let tab = draggedTab, host.tabs.first(where: { $0.id == tab.id })?.isPinned == tab.pinned,
               !window.frame.insetBy(dx: -8, dy: -8).contains(point),
               !NSApp.orderedWindows.contains(where: { $0.isVisible && host.acceptsTabWindow($0) && $0.frame.contains(point) })
@@ -789,6 +818,7 @@ import HomeScreenModel
             field.setAccessibilityElement(false)
         }
         artwork.setAccessibilityElement(false)
+        title.lineBreakMode = .byTruncatingMiddle
         title.textColor = .white
         title.cell?.wraps = false
         title.cell?.truncatesLastVisibleLine = true
@@ -843,10 +873,12 @@ import HomeScreenModel
         // Reserve space for a pinned icon at every height. Hidden hover
         // controls should never make the title slide sideways during a drag.
         let showTools = hovered && height < 66
-        let inset: CGFloat = pinned || showTools ? 36 : 13
+        let inset: CGFloat = (pinned && height < 66) || showTools ? 36 : 13
         let captionX = inset
         let width = max(1, bounds.width - captionX - inset)
         let detail = subtitle.stringValue.isEmpty ? 0 : min(1, max(0, (height - 48) / 16))
+        let caption = detail < 0.5 && hasHint ? subtitle.stringValue + " · " + fullTitle : fullTitle
+        if title.stringValue != caption { title.stringValue = caption }
         title.isHidden = !showsCaptions
         subtitle.isHidden = !showsCaptions || detail == 0
         artwork.showsCaption = showsCaptions
@@ -872,13 +904,21 @@ import HomeScreenModel
         close.alphaValue = hovered ? 1 : 0
     }
 
-    func apply(_ tab: MissionTabStrip.Tab, canClose: Bool) {
-        if title.stringValue != tab.title || subtitle.stringValue != tab.subtitle {
+    private var fullTitle = ""
+    private var hasHint = false
+    private var fullPath = ""
+    func apply(_ tab: MissionTabStrip.Tab, hint: String?, canClose: Bool) {
+        let path = tab.folderPath ?? tab.subtitle
+        let detail = hint ?? (tab.folderPath == nil ? tab.subtitle : "")
+        if fullTitle != tab.title || subtitle.stringValue != detail || fullPath != path {
+            fullTitle = tab.title
+            fullPath = path
+            hasHint = hint != nil
             title.stringValue = tab.title
-            subtitle.stringValue = tab.subtitle
-            pick.setAccessibilityLabel(tab.title)
-            pick.setAccessibilityHelp(tab.subtitle)
-            pick.toolTip = [tab.title, tab.subtitle].filter { !$0.isEmpty }.joined(separator: "\n")
+            subtitle.stringValue = detail
+            pick.setAccessibilityLabel([tab.title, detail].filter { !$0.isEmpty }.joined(separator: ", "))
+            pick.setAccessibilityHelp(path)
+            pick.toolTip = [tab.title, path].filter { !$0.isEmpty }.joined(separator: "\n")
             needsLayout = true
         }
         if symbol != tab.symbol || picture !== tab.picture || !artwork.matches(tab.photoContext) {
@@ -891,11 +931,11 @@ import HomeScreenModel
             needsLayout = true
             chipState = (tab.isSelected, tab.isPinned, canClose)
             let ink = MissionTabStrip.ink
-            layer?.backgroundColor = (tab.isSelected ? ink(40, 56, 76) : ink(36, 38, 45)).cgColor
-            layer?.borderColor = (tab.isSelected ? ink(63, 156, 255) : NSColor.white.withAlphaComponent(0.19)).cgColor
+            layer?.backgroundColor = (tab.isSelected ? ink(66, 66, 68) : ink(44, 44, 46)).cgColor
+            layer?.borderColor = (tab.isSelected ? NSColor.white.withAlphaComponent(0.92) : NSColor.white.withAlphaComponent(0.19)).cgColor
             layer?.borderWidth = tab.isSelected ? 2 : 0.5
             title.textColor = .white
-            subtitle.textColor = tab.isSelected ? ink(193, 222, 255) : ink(220, 226, 235)
+            subtitle.textColor = tab.isSelected ? ink(245, 245, 245) : ink(207, 207, 209)
             pick.setAccessibilityValue(tab.isSelected ? 1 : 0)
             pin.image = NSImage(systemSymbolName: tab.isPinned ? "pin.fill" : "pin", accessibilityDescription: nil)
             pin.contentTintColor = tab.isPinned ? ink(255, 191, 115) : .white
@@ -946,16 +986,16 @@ import HomeScreenModel
     func update(picture: CGImage?, symbol: String, context: MissionTabStrip.PhotoContext?) {
         self.picture = picture
         if raster.superlayer == nil {
-            layer?.backgroundColor = MissionTabStrip.ink(37, 49, 64).cgColor
+            layer?.backgroundColor = MissionTabStrip.ink(57, 57, 59).cgColor
             raster.contentsGravity = .resizeAspectFill
             layer?.addSublayer(raster)
             shade.startPoint = CGPoint(x: 0.5, y: 1)
             shade.endPoint = CGPoint(x: 0.5, y: 0)
             shade.locations = [0, 0.29, 0.73, 1]
-            shade.colors = [0, 0.16, 0.78, 0.91].map { NSColor(srgbRed: 0.024, green: 0.031, blue: 0.05, alpha: $0).cgColor }
+            shade.colors = [0, 0.16, 0.78, 0.91].map { NSColor(white: 0.025, alpha: $0).cgColor }
             layer?.addSublayer(shade)
             icon.imageScaling = .scaleNone
-            icon.contentTintColor = MissionTabStrip.ink(139, 190, 248)
+            icon.contentTintColor = NSColor(white: 1, alpha: 0.82)
             icon.setAccessibilityElement(false)
             addSubview(icon)
         }
@@ -993,25 +1033,6 @@ import HomeScreenModel
         icon.frame = NSRect(x: bounds.midX - 11, y: bounds.height - 31, width: 22, height: 22)
     }
 }
-
-@MainActor private final class OverviewButton: NSButton {
-    private let glyph = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(hierarchicalColor: NSColor(srgbRed: 0.53, green: 0.76, blue: 1, alpha: 1)))
-    override func draw(_ dirtyRect: NSRect) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white
-        ]
-        let size = (title as NSString).size(withAttributes: attrs)
-        let showCount = size.width + 30 < bounds.width
-        let x = (bounds.width - 18 - (showCount ? size.width + 6 : 0)) / 2
-        glyph?.draw(in: NSRect(x: x, y: bounds.midY - 9, width: 18, height: 18), from: .zero,
-                    operation: .sourceOver, fraction: isHighlighted ? 0.6 : 1, respectFlipped: true, hints: nil)
-        if showCount {
-            (title as NSString).draw(at: NSPoint(x: x + 24, y: (bounds.height - size.height) / 2), withAttributes: attrs)
-        }
-    }
-}
-
 
 /// An empty layout reservation. The window owns the interactive strip.
 @MainActor public final class MissionTabMount: NSView {

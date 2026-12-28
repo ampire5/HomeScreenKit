@@ -48,7 +48,7 @@ class GridCard: NSView {
         if isLastOpened, lastOpenedHighlight == nil {
             let halo = CALayer()
             halo.borderWidth = 1.5
-            halo.zPosition = -1
+            halo.zPosition = 2
             layer?.addSublayer(halo)
             lastOpenedHighlight = halo
         }
@@ -56,6 +56,7 @@ class GridCard: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         halo.isHidden = !isLastOpened
+        halo.borderWidth = usesFileViewAppearance || (self as? PhotoCard)?.videoCard == true ? 2.5 : 1.5
         halo.borderColor = usesFileViewAppearance ? FileViewPalette.lastOpened.cgColor : Self.legacyLastOpenedColor
         let rect = lastOpenedHighlightRect
         halo.frame = rect.insetBy(dx: -lastOpenedHighlightOutset, dy: -lastOpenedHighlightOutset)
