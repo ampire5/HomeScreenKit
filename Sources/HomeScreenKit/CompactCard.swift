@@ -122,16 +122,35 @@ final class CompactCard: FolderCard {
         let p = pictureFrame
         layoutCover(p, radius: Self.coverRadius)
         let chip = coverChip.fittingSize
-        coverChip.frame = CGRect(x: p.minX + 4, y: p.maxY - 4 - chip.height, width: chip.width, height: chip.height)
+        let chipY = usesFileViewAppearance ? p.minY + 4 : p.maxY - 4 - chip.height
+        coverChip.frame = CGRect(x: p.minX + 4, y: chipY, width: chip.width, height: chip.height)
         let (x, width) = column
         let tops = rowTops, rows = Self.rows
         let s = summary
         // Row 1: the name, ⧉ 14 pt, RTL.
+        let showsStatusInName = usesFileViewAppearance && s?.problem == nil
+        let end: [(NSView, CGSize, Bool)] = showsStatusInName
+            ? [(newPill, newPill.fittingSize, !newPill.text.isEmpty),
+               (checkIcon, CGSize(width: 13, height: 13), s?.done == true)]
+            : []
         layoutNameLine(nameLine, after: [(twoPagesIcon, CGSize(width: 14, height: 14), s?.twoPages ?? false),
-                                         (rtlLabel, rtlLabel.fittingSize, s?.rightToLeft ?? false)])
+                                         (rtlLabel, rtlLabel.fittingSize, s?.rightToLeft ?? false)], end: end)
         // Row 2: [photo] 248   [folder] 3 · 412   1.9 GB — 10 pt apart, each glyph 3 pt from its number.
         let y2 = tops[1], h2 = rows[1]
         let rowViews: [NSView] = [photoIcon, ownLabel, folderIcon, foldersLabel, sizeLabel]
+        if usesFileViewAppearance && !showsFileViewData && s?.problem == nil {
+            for part in rowViews + [fallbackLabel, insideLabel, histogram, yearsLabel, viewedLabel, warningLabel, problemIcon] {
+                part.isHidden = true
+            }
+            let inset: CGFloat = 2
+            let track = max(0, p.width - 2 * inset)
+            let fraction = min(1, max(0, shownProgress ?? 0))
+            progressTrack.isHidden = shownProgress == nil
+            progressBar.isHidden = shownProgress == nil
+            progressTrack.frame = CGRect(x: p.minX + inset, y: p.maxY - 3, width: track, height: 3)
+            progressBar.frame = CGRect(x: p.minX + inset, y: p.maxY - 3, width: (track * fraction).rounded(), height: 3)
+            return
+        }
         if s == nil {
             for view in rowViews { view.isHidden = true }
             fallbackLabel.isHidden = fallbackLabel.stringValue.isEmpty
@@ -173,7 +192,7 @@ final class CompactCard: FolderCard {
         yearsLabel.frame = CGRect(x: cursor, y: y3 + h3 - 12, width: max(0, x + width - cursor), height: 12)
         // Row 4: the track, its text and `+12`; or the warning line.
         let y4 = tops[3], h4 = rows[3]
-        checkIcon.isHidden = true
+        if !showsStatusInName { checkIcon.isHidden = true }
         if s?.problem != nil {
             for view in [progressTrack, progressBar, viewedLabel, newPill] as [NSView] { view.isHidden = true }
             problemIcon.isHidden = false
@@ -189,13 +208,13 @@ final class CompactCard: FolderCard {
             return
         }
         var right = x + width
-        if !newPill.text.isEmpty {
+        if !showsStatusInName && !newPill.text.isEmpty {
             let pill = newPill.fittingSize
             right -= pill.width
             newPill.isHidden = false
             newPill.frame = CGRect(x: right, y: (y4 + (h4 - pill.height) / 2).rounded(), width: pill.width, height: pill.height)
             right -= 7
-        } else {
+        } else if !showsStatusInName {
             newPill.isHidden = true
         }
         viewedLabel.isHidden = viewedLabel.stringValue.isEmpty

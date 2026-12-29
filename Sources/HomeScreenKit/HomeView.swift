@@ -9,15 +9,135 @@ import HomeScreenModel
 public final class HomeView: NSView {
     public let browser: HomeBrowserView
     let sidebarView = HomeSidebar()
+    /// Set before enabling File View tabs.
+    public var usesPreviewTabs = false
+    var previewTabs: FilePreviewTabs?
     var fileTabStrip: FileTabStrip?
     var fileTabs: [HomeFileTab] = []
     var fileTabIndex = 0
     var lastFileFolder: URL?
+    var newTabSource: String?
+
+    public func configureTabSources(_ sources: [String: (title: String, symbol: String)], start: String) {
+        precondition(sources[start] != nil)
+        browser.fileTabSources = sources
+        newTabSource = start
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, newTabSource != nil, fileTabsEnabled, !isParked, !isHiddenOrHasHiddenAncestor,
+           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "t" {
+            if !event.isARepeat { addFileTab() }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Enable a host-rendered sidebar while retaining the split's geometry and logical tree.
+    public var pilotSidebarActive: Bool {
+        get { sidebarView.pilotActive }
+        set { sidebarView.pilotActive = newValue }
+    }
+    public func showPilotSources(in view: NSView, at point: CGPoint) {
+        sidebarView.presentSources(in: view, at: point)
+    }
+    public func pilotSidebarMenu(_ index: Int) -> NSMenu? {
+        guard (0..<pilotSidebarCount).contains(index) else { return nil }
+        return sidebarView.menu(forLine: index)
+    }
+    /// Root rows for the start page, including rows in collapsed sidebar sections.
+    public func pilotStartRoots() -> (favorites: [HomeSidebarRow], places: [HomeSidebarRow]) {
+        sidebarPresentation.startRoots
+    }
+
+    public let sidebarNavigation: SidebarNavigation
+    public var sidebarPresentation: SidebarPresentation { sidebarNavigation.presentation }
+    public var pilotSidebarCount: Int { sidebarPresentation.count }
+    public var pilotSidebarCurrent: Int { sidebarPresentation.currentLine ?? -1 }
+    public var onPilotSidebarChange: (() -> Void)?
+
+    /// The logical sidebar's geometry in HomeView coordinates, including the native split inset.
+    public var pilotSidebarFrame: CGRect { sidebarView.convert(sidebarView.bounds, to: self) }
+
+    public func pilotSidebarAncestors(of line: Int) -> [[String: Any]] {
+        sidebarView.pilotAncestors(of: line)
+    }
+
+    public func pilotSidebarRows(start: Int, count: Int) -> [[String: Any]] {
+        sidebarView.pilotRows(start: start, count: count)
+    }
+
+    public func movePilotFavorite(_ folder: URL, before other: URL?) {
+        source?.moveFavoriteFolder(folder, before: other)
+    }
+
+    public func pilotSidebarAction(_ action: String, index: Int) {
+        let command: SidebarNavigation.Action
+        switch action {
+        case "open": command = .open
+        case "toggle": command = .toggle
+        case "newTab": command = .newTab
+        case "fold": sidebarNavigation.foldAll(); return
+        case "reveal":
+            if case .folder = browser.location { onPilotSidebarChange?() }
+            else { browser.show(browser.lastBrowsed, selecting: nil) }
+            return
+        default: sidebarView.pilotAction(action, index: index); return
+        }
+        routeSidebar(sidebarNavigation.perform(command, at: index))
+    }
+
+    /// The model resolves the row. This adapter owns only the host's opening policy.
+    public func routeSidebar(_ destination: SidebarNavigation.Destination?) {
+        switch destination {
+        case .here(let location, let root):
+            chosenSidebarRoot = root
+            openSidebarLocation(location)
+        case .newTab(let url):
+            if fileTabsEnabled { openFileTab(at: .folder(url)) }
+            else { onOpenSidebarFolderInNewTab?(url) }
+        case nil: break
+        }
+    }
+
+    public func pilotSearchFolders(_ query: String, order: FolderSearchOrder = .rank,
+                                   ascending: Bool = true) async -> [URL] {
+        await sidebarView.pilotSearchFolders(query, order: order, ascending: ascending)
+    }
 
     /// The toolbar's sidebar button: the app flips `isSidebarVisible` and keeps it.
     public var onSidebarToggle: (() -> Void)?
     /// Hosts with native window tabs can open a sidebar folder there.
     public var onOpenSidebarFolderInNewTab: ((URL) -> Void)?
+    /// Show a folder search above the sidebar tree. Searches never request a new listing.
+    public var sidebarSearchEnabled: Bool {
+        get { sidebarView.searchEnabled }
+        set {
+            guard newValue != sidebarView.searchEnabled else { return }
+            sidebarView.searchEnabled = newValue
+            sidebarNavigation.searchEnabled = newValue
+        }
+    }
+    /// The indexed provider supplies folder sizes without probing each result.
+    public var sidebarIndexedFolders: SidebarSearch.FolderLookup? {
+        get { sidebarView.indexedFolders }
+        set {
+            sidebarView.indexedFolders = newValue
+            sidebarView.searchSortEnabled = newValue != nil
+        }
+    }
+    /// Optional host search for Shift-/. Returned URLs represent folders in relevance order.
+    /// The host should cancel obsolete work when its task is cancelled.
+    public var sidebarGlobalSearch: (@MainActor (String) async throws -> [URL])? {
+        get { sidebarView.globalSearch }
+        set { sidebarView.globalSearch = newValue }
+    }
+    /// The Open Folder button in the optional sidebar footer. A host supplies its trusted folder picker.
+    public var onOpenFolderFromSidebar: (() -> Void)? {
+        get { sidebarView.onOpenFolder }
+        set { sidebarView.onOpenFolder = newValue }
+    }
     /// The toolbar's house: the app shows its start page.
     public var onHome: (() -> Void)? { didSet { browser.toolbar.onHome = onHome } }
     /// A file dropped on Home. Nil leaves drops to what is under it (Home registers only while it has a handler).
@@ -53,7 +173,13 @@ public final class HomeView: NSView {
     public var isSidebarVisible = true {
         didSet {
             guard isSidebarVisible != oldValue else { return }
-            if !isSidebarVisible, window?.firstResponder === sidebarView { window?.makeFirstResponder(browser) }
+            if !isSidebarVisible {
+                let hadFocus = window?.firstResponder === sidebarView || sidebarView.hasSearchFocus
+                sidebarView.suspendPresentation()
+                if hadFocus { window?.makeFirstResponder(browser) }
+            }
+            browser.toolbar.onNavigationChange?()
+            if isSidebarVisible && !isParked { sidebarView.resumePresentation() }
             guard !isParked, sidebarItem.isCollapsed == isSidebarVisible else { return }
             if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 sidebarItem.animator().isCollapsed = !isSidebarVisible
@@ -72,6 +198,7 @@ public final class HomeView: NSView {
         didSet {
             guard isParked != oldValue else { return }
             if isParked {
+                sidebarView.suspendPresentation()
                 captureFileTab(whileParking: true)
                 sidebarItem.isCollapsed = true
                 inspectorItem?.isCollapsed = true
@@ -80,6 +207,7 @@ public final class HomeView: NSView {
                 inspectorItem?.isCollapsed = !isInspectorVisible
                 wantsInspectorWidth = true
                 sidebarItem.isCollapsed = !isSidebarVisible
+                if isSidebarVisible { sidebarView.resumePresentation() }
                 wantsSidebarWidth = true
                 needsLayout = true
             }
@@ -171,26 +299,30 @@ public final class HomeView: NSView {
         super.layout()
         // The sidebar starts alongside the tabs. Only the file grid needs space below them.
         sidebarView.contentTopInset = max(browser.toolbarInset, sidebarView.safeAreaInsets.top)
+        if tabStripHeight > 0, let inspector = inspectorItem?.viewController.view {
+            let inset = max(0, tabStripHeight - safeAreaInsets.top)
+            if inspector.additionalSafeAreaInsets.top != inset { inspector.additionalSafeAreaInsets.top = inset }
+        }
         applySidebarWidth()
         applyInspectorWidth()
     }
 
     /// A folder holding one folder shows with it on one row (`home-sidebar-compact`).
     public var sidebarCompactChains: Bool {
-        get { tree.options.compactChains }
+        get { sidebarNavigation.options.compactChains }
         set { setTreeOptions { $0.compactChains = newValue } }
     }
 
     /// The current folder this deep under its place or deeper starts the tree again further down (0: never; else 3
     /// or more, `home-sidebar-reroot`).
     public var sidebarRerootDepth: Int {
-        get { tree.options.rerootDepth }
+        get { sidebarNavigation.options.rerootDepth }
         set { setTreeOptions { $0.rerootDepth = newValue } }
     }
 
     /// A folder's subfolders before its archives in the tree (`home-sidebar-folders-first`).
     public var sidebarFoldersFirst: Bool {
-        get { tree.options.foldersFirst }
+        get { sidebarNavigation.options.foldersFirst }
         set { setTreeOptions { $0.foldersFirst = newValue } }
     }
 
@@ -201,11 +333,10 @@ public final class HomeView: NSView {
     }
 
     private func setTreeOptions(_ change: (inout SidebarTree.Options) -> Void) {
-        var options = tree.options
+        var options = sidebarNavigation.options
         change(&options)
-        guard options != tree.options else { return }
-        tree.options = options
-        showTree()
+        guard options != sidebarNavigation.options else { return }
+        sidebarNavigation.options = options
     }
 
     /// The user moved the divider: the width to keep (the app writes it back and sets it next time).
@@ -261,6 +392,7 @@ public final class HomeView: NSView {
     public func installInspector(_ controller: NSViewController, width: CGFloat = 320) {
         guard inspectorItem == nil else { return }
         inspectorWidth = min(400, max(280, width))
+        if tabStripHeight > 0 { controller.view.additionalSafeAreaInsets.top = max(0, tabStripHeight - safeAreaInsets.top) }
         let item = NSSplitViewItem(inspectorWithViewController: controller)
         item.minimumThickness = 280
         item.maximumThickness = 400
@@ -306,48 +438,82 @@ public final class HomeView: NSView {
 
     /// The system's split: the sidebar item (with its material, divider, collapsing and the toolbar's tracking
     /// separator) and the browser's.
+    private var tabStripHeight: CGFloat
+    private var paneInsets: [NSLayoutConstraint] = []
+
+    public func setTabStripHeight(_ height: CGFloat) {
+        guard !paneInsets.isEmpty, height >= 0, height != tabStripHeight else { return }
+        tabStripHeight = height
+        for inset in paneInsets { inset.constant = height }
+        needsLayout = true
+    }
     let splitController = HomeSplitViewController()
     private let sidebarItem: NSSplitViewItem
     private var splitObservers: [any NSObjectProtocol] = []
     private var collapseObservation: NSKeyValueObservation?
 
     private weak var source: HomeSource?
-    private var tree = SidebarTree(sections: [])
     private var startsSidebarOnAttachment = false
     private var sidebarReload: Task<Void, Never>?
     private var chosenSidebarRoot: SidebarTree.Root?
-    /// Bumped on every move: the path's folders still to come for an older one are not asked. New sections keep them
-    /// (they keep what is open under the roots still there).
-    private var generation = 0
-    /// The path's folders still to list for the location on screen, once its listing is complete.
-    private var pending: (location: BrowserLocation, folders: [URL])?
-    private var followTask: Task<Void, Never>?
-    /// The path's folders are being listed (`followTask` has not finished).
-    private var isFollowing = false
-
     /// Extends the browser's edge under native window chrome without covering
     /// the interactive content. Older systems retain the ordinary browser view.
-    public init(source: HomeSource, extendsBrowserBackground: Bool = false) {
+    public convenience init(source: HomeSource, extendsBrowserBackground: Bool = false, tabStripHeight: CGFloat = 0,
+                            collection: BrowserCollection? = nil, sidebarNavigation: SidebarNavigation? = nil) {
+        let prepared = collection == nil && sidebarNavigation == nil ? source.takePreparedBrowser() : nil
+        let tab = prepared?.tab ?? BrowserTab(collection: collection ?? BrowserCollection(), sidebar: sidebarNavigation ?? SidebarNavigation())
+        self.init(source: source, extendsBrowserBackground: extendsBrowserBackground, tabStripHeight: tabStripHeight,
+                  tab: tab, preparedBrowser: prepared)
+    }
+
+    public convenience init(source: HomeSource, extendsBrowserBackground: Bool = false, tabStripHeight: CGFloat = 0, tab: BrowserTab) {
+        self.init(source: source, extendsBrowserBackground: extendsBrowserBackground, tabStripHeight: tabStripHeight,
+                  tab: tab, preparedBrowser: nil)
+    }
+
+    private init(source: HomeSource, extendsBrowserBackground: Bool, tabStripHeight: CGFloat, tab: BrowserTab, preparedBrowser: HomeBrowserView?) {
+        let sidebarNavigation = tab.sidebar
+        self.sidebarNavigation = sidebarNavigation
+        self.tabStripHeight = tabStripHeight
         self.source = source
-        let prepared = source.takePreparedBrowser()
-        if let prepared, prepared.source === source, prepared.superview == nil {
+        let prepared = preparedBrowser
+        if let prepared, prepared.source === source, prepared.superview == nil, prepared.tab === tab {
             browser = prepared
             startsSidebarOnAttachment = true
         } else {
-            browser = HomeBrowserView(source: source)
+            browser = HomeBrowserView(source: source, tab: tab)
         }
         let sidebarController = NSViewController()
-        sidebarController.view = sidebarView
+        // The native split must extend beneath the titlebar, even when the host inserts
+        // a tab strip. Inset the panes themselves so the system backdrop stays at the window edge.
+        var insets: [NSLayoutConstraint] = []
+        func pane(_ content: NSView) -> NSView {
+            guard tabStripHeight > 0 else { return content }
+            let wrapper = NSView()
+            content.translatesAutoresizingMaskIntoConstraints = false
+            wrapper.addSubview(content)
+            let top = content.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: tabStripHeight)
+            insets.append(top)
+            NSLayoutConstraint.activate([
+                top,
+                content.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor)
+            ])
+            return wrapper
+        }
+        sidebarController.view = pane(sidebarView)
         let browserController = NSViewController()
         if extendsBrowserBackground, #available(macOS 26.0, *) {
             let background = NSBackgroundExtensionView()
             background.contentView = browser
-            browserController.view = background
+            browserController.view = pane(background)
         } else {
-            browserController.view = browser
+            browserController.view = pane(browser)
         }
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarController)
         super.init(frame: .zero)
+        paneInsets = insets
         wantsLayer = true
         paintBackground()
         sidebarItem.minimumThickness = HomeSidebar.widthRange.lowerBound
@@ -376,39 +542,54 @@ public final class HomeView: NSView {
         browser.onMoved = { [weak self] location in self?.moved(to: location) }
         browser.onListingComplete = { [weak self] location, entries in self?.listingComplete(location, entries: entries) }
         sidebarView.onChooseRoot = { [weak self] root in self?.chosenSidebarRoot = root }
-        sidebarView.onOpen = { [weak self] location in
+        sidebarNavigation.folders = { [weak source] folder in
+            guard let source else { throw CancellationError() }
+            return try await source.folders(in: folder)
+        }
+        sidebarView.searchEnabled = sidebarNavigation.searchEnabled
+        sidebarView.install(sidebarNavigation.presentation)
+        sidebarNavigation.onChange = { [weak self] in
             guard let self else { return }
-            self.browser.show(location, selecting: nil)
-            if self.chosenSidebarRoot != nil { self.moved(to: location) }
+            sidebarView.currentLocation = browser.location
+            sidebarView.install(sidebarPresentation)
+            onPilotSidebarChange?()
         }
-        sidebarView.onExpand = { [weak self] folder in self?.expand(folder) }
-        sidebarView.onCollapse = { [weak self] folder in
-            self?.tree.collapse(folder)
-            self?.showTree()
+        sidebarView.onOpen = { [weak self] location in self?.openSidebarLocation(location) }
+        sidebarView.onExpand = { [weak self] folder in self?.sidebarNavigation.expand(folder) }
+        sidebarView.onCollapse = { [weak self] folder in self?.sidebarNavigation.collapse(folder) }
+        sidebarView.onLocateFolder = { [weak self] in
+            guard let self else { return }
+            if case .folder = self.browser.location { self.sidebarView.revealCurrentFolder() }
+            else { self.browser.show(self.browser.lastBrowsed, selecting: nil) }
         }
-        sidebarView.onToggleSection = { [weak self] id in
-            self?.tree.toggleSection(id)
-            self?.showTree()
+        sidebarView.onFoldFolders = { [weak self] in self?.sidebarNavigation.foldAll() }
+        sidebarView.onToggleVisibility = { [weak self] in
+            guard let self else { return }
+            if let onSidebarToggle = self.onSidebarToggle { onSidebarToggle() }
+            else { self.isSidebarVisible = false }
+        }
+        sidebarView.onToggleSection = { [weak self] id in self?.sidebarNavigation.toggleSection(id) }
+        sidebarView.canOpenInNewTab = { [weak self] row in
+            guard let self, self.fileTabsEnabled || self.onOpenSidebarFolderInNewTab != nil,
+                  row.expandable, !row.isDimmed, case .folder = row.location else { return false }
+            return true
         }
         sidebarView.menuItems = { [weak self] row in
             guard let self else { return [] }
             var items = self.source?.sidebarMenu(for: row) ?? []
-            if self.fileTabsEnabled || self.onOpenSidebarFolderInNewTab != nil,
-               row.expandable, !row.isDimmed, case .folder = row.location {
-                items.insert(HomeFileTab.openMenuItem, at: 0)
-            }
+            if self.sidebarView.canOpenInNewTab?(row) == true { items.insert(HomeFileTab.openMenuItem, at: 0) }
             return items
         }
-        sidebarView.onMenu = { [weak self] item, row in
+        sidebarView.onMenu = { [weak self] id, row in
             guard let self else { return }
-            if item == HomeFileTab.openMenuID, case .folder(let folder) = row.location {
+            if id == HomeFileTab.openMenuID, case .folder(let folder) = row.location {
                 if self.fileTabsEnabled { self.openFileTab(at: row.location) }
                 else { self.onOpenSidebarFolderInNewTab?(folder) }
             } else {
-                self.source?.performSidebar(item, on: row)
+                self.source?.performSidebar(id, on: row)
             }
         }
-        sidebarView.onMoveFavorite = { [weak self] folder, other in self?.source?.moveFavoriteFolder(folder, before: other) }
+        sidebarView.onMoveFavorite = { [weak self] folder, other in self?.movePilotFavorite(folder, before: other) }
         sidebarView.onEndKeys = { [weak self] in self?.browser.takeFocus() }
         sidebarView.onClickKeys = { [weak self] in self?.browser.takeFocus() }
         if !startsSidebarOnAttachment { reloadSidebar() }
@@ -431,100 +612,57 @@ public final class HomeView: NSView {
         sidebarReload?.cancel()
         sidebarReload = Task { @MainActor [weak self] in
             guard let sections = await self?.source?.sidebar(), !Task.isCancelled, let self else { return }
-            let oldFavorites = self.tree.sections.first { $0.id == HomeSidebarSection.favoritesID }
-            self.tree.setSections(sections)
+            let oldFavorites = self.sidebarNavigation.sections.first { $0.id == HomeSidebarSection.favoritesID }
+            let location = self.browser.location
+            self.sidebarNavigation.setSections(sections, at: location)
             let favorites = sections.first { $0.id == HomeSidebarSection.favoritesID }
-            if self.browser.location == .source(HomeFavorites.sourceID), oldFavorites != favorites {
+            if location == .source(HomeFavorites.sourceID), oldFavorites != favorites {
                 self.browser.reload()
             }
-            let location = self.browser.location
-            let unknown = self.tree.follow(location)
-            self.showTree()
-            // The first sections (or new roots) after the browser moved: the path's folders are listed now, as a move
-            // would have had them, unless a listing of them is on its way.
-            guard !self.isFollowing, !unknown.isEmpty else { return }
-            self.pending = (location, unknown)
-            if self.browser.hasCompleteListing { self.listingComplete(location, entries: self.browser.completeEntries) }
+            if self.browser.hasCompleteListing, self.sidebarNavigation.hasPendingFollow {
+                self.listingComplete(location, entries: self.browser.completeEntries)
+            }
         }
     }
 
-    private func showTree() { sidebarView.tree = tree }
+    private func openSidebarLocation(_ location: BrowserLocation) {
+        browser.show(location, selecting: nil)
+        if chosenSidebarRoot != nil { moved(to: location) }
+    }
 
-    var loadingFolders: Set<String> { tree.loadingPaths }
-
-    // MARK: Following
+    var loadingFolders: Set<String> { sidebarNavigation.loadingFolders }
 
     private func moved(to location: BrowserLocation) {
         fileTabLocationChanged()
-        generation += 1
-        followTask?.cancel()
-        isFollowing = false
-        pending = (location, tree.follow(location, preferredRoot: chosenSidebarRoot))
+        sidebarNavigation.follow(location, root: chosenSidebarRoot)
         chosenSidebarRoot = nil
-        showTree()
     }
 
-    /// The folder's own listing is in: its entries are its node's children (the browser's listing is the one that
-    /// counts, no listing of its own); then the path's other folders still unlisted, top first, one at a time.
     private func listingComplete(_ location: BrowserLocation, entries: [BrowserEntry]) {
-        if !browser.includesSubfolders, case .folder(let folder) = location {
-            tree.setChildren(entries, of: folder)
-            showTree()
-        }
-        guard let pending, pending.location == location else { return }
-        self.pending = nil
-        let folders = pending.folders.filter { !tree.isListed($0) }
-        guard !folders.isEmpty else { return }
-        let generation = generation
-        isFollowing = true
-        followTask = Task { @MainActor [weak self] in
-            defer { if self?.generation == generation { self?.isFollowing = false } }
-            for folder in folders {
-                guard let source = self?.source else { return }
-                self?.tree.setLoading(true, of: folder)
-                self?.showTree()
-                let entries = try? await source.folders(in: folder)
-                guard let self else { return }
-                guard !Task.isCancelled, self.generation == generation else {
-                    // Left before the answer: the row stops spinning, and is asked again when opened.
-                    self.tree.setLoading(false, of: folder)
-                    self.showTree()
-                    return
-                }
-                // A share's error: the row stops spinning, unlisted (asked again when opened or followed).
-                if let entries { self.tree.setChildren(entries, of: folder) } else { self.tree.setLoading(false, of: folder) }
-                self.showTree()
-            }
-        }
+        sidebarNavigation.listingComplete(location, entries: entries, recursive: browser.includesSubfolders)
     }
 
-    /// The app checked `folder`'s subfolders after answering `folders(in:)` from what it kept (a catalog of an earlier
-    /// run): a folder the tree has listed takes the checked ones; one it has not is left to its own asking.
     public func sidebarFoldersChanged(_ entries: [BrowserEntry], in folder: URL) {
-        guard tree.isListed(folder) else { return }
-        tree.setChildren(entries, of: folder)
-        showTree()
-    }
-
-    /// A row opened by the user: its folders are asked now, whatever else is listing.
-    private func expand(_ folder: URL) {
-        let asks = tree.expand(folder)
-        showTree()
-        guard asks else { return }
-        Task { @MainActor [weak self] in
-            guard let source = self?.source else { return }
-            let entries = try? await source.folders(in: folder)
-            guard let self else { return }
-            // A share's error: the row stops spinning, unlisted (asked again when opened).
-            if let entries { self.tree.setChildren(entries, of: folder) } else { self.tree.setLoading(false, of: folder) }
-            self.showTree()
-        }
+        sidebarNavigation.refresh(entries, in: folder)
     }
 
     // MARK: Keys
 
     public override func keyDown(with event: NSEvent) {
-        if !handleTab(event) { super.keyDown(with: event) }
+        if !handleSidebarSearchKey(event), !handleTab(event) { super.keyDown(with: event) }
+    }
+
+    /// Call before dispatching text to the browser's type-to-select. Text editors keep their own shortcuts.
+    public func handleSidebarSearchKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isSidebarVisible, sidebarSearchEnabled, !isParked,
+              !isHiddenOrHasHiddenAncestor else { return false }
+        let isTextEditor = window?.firstResponder is NSTextInputClient
+        if event.keyCode == 53, sidebarView.isSearching, !isTextEditor || sidebarView.hasSearchFocus,
+           event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty {
+            return sidebarView.endSearch(restoreFocus: true)
+        }
+        guard !isTextEditor, let global = HomeSidebar.searchShortcut(event) else { return false }
+        return sidebarView.focusSearch(global: global)
     }
 
     /// Tab from the grid to the sidebar (when it shows); a field with the keys keeps its own Tab.

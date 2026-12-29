@@ -58,6 +58,19 @@ import Testing
         #expect(card.pictureRect.contains(card.nameLabel.frame))
     }
 
+    @Test func shortVideoNameSharesTimecodeRow() {
+        let card = photo(.square, names: .photo)
+        card.showsFacts = true
+        card.show(HomeCardItem(id: "clip", title: "Clip.mp4", subtitle: "0:24", tooltip: "", symbol: "film"))
+        card.layoutSubtreeIfNeeded()
+        #expect(abs(card.lengthChip.frame.midY - card.nameLabel.frame.midY) <= 1)
+        #expect(card.nameLabel.frame.maxX < card.lengthChip.frame.minX)
+        card.show(HomeCardItem(id: "clip", title: String(repeating: "long clip name ", count: 8),
+                               subtitle: "0:24", tooltip: "", symbol: "film"))
+        card.layoutSubtreeIfNeeded()
+        #expect(card.lengthChip.frame.maxY < card.nameLabel.frame.minY)
+    }
+
     @Test func videoTimecodeClearsTheHoverCaption() {
         let card = photo(.square, names: .auto)
         card.showsFacts = true

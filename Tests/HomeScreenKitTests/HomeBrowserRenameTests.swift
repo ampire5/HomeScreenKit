@@ -22,12 +22,6 @@ import Testing
         return view
     }
 
-    @Test func nameRangeLeavesExtension() {
-        #expect(BrowserRenameField.nameRange(for: "IMG_1.jpg", isFile: true) == NSRange(location: 0, length: 5))
-        #expect(BrowserRenameField.nameRange(for: "noext", isFile: true) == NSRange(location: 0, length: 5))
-        #expect(BrowserRenameField.nameRange(for: "a.b.zip", isFile: false) == NSRange(location: 0, length: 7))
-    }
-
     @Test func f2OpensFieldOnSelected() async {
         let source = FakeHomeSource()
         let view = await shown(source, [BrowserFixtures.file("IMG_1.jpg")])
@@ -35,6 +29,30 @@ import Testing
         #expect(view.renameField?.stringValue == "IMG_1.jpg")
         #expect(view.renameField?.entryID == view.entries[0].id)
         #expect(view.renameField?.selection == NSRange(location: 0, length: 5))
+    }
+
+    @Test func webRenameUsesTheOriginalSelectionAndRefusesStaleEdits() async throws {
+        let source = FakeHomeSource()
+        let view = await shown(source, [BrowserFixtures.file("a.jpg"), BrowserFixtures.file("c.jpg")])
+        view.pilotActive = true
+        var opened: String?
+        view.onPilotRename = { entry, index, length in
+            opened = entry.id
+            #expect(index == 0 && length == 1)
+        }
+        view.beginRename()
+        let id = try #require(opened)
+        #expect(view.renameField == nil)
+        let old = view.pilotSelectionRevision
+        view.select(id: view.entries[1].id)
+        view.select(id: id)
+        await #expect(throws: CancellationError.self) {
+            try await view.commitPilotRename(id: id, revision: old, name: "stale.jpg")
+        }
+        #expect(source.renamed.isEmpty)
+        try await view.commitPilotRename(id: id, revision: view.pilotSelectionRevision, name: "d.jpg")
+        #expect(view.entries.map(\.name) == ["c.jpg", "d.jpg"])
+        #expect(view.selectedEntry?.name == "d.jpg")
     }
 
     @Test func returnCommits() async {

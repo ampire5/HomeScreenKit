@@ -92,7 +92,16 @@ class FolderCard: GridCard {
     static var now: () -> Date = { Date() }
 
     /// The measurements (the kit's defaults: the browser only changes the grid's top, which cards do not use).
-    var metrics = GridMetrics() { didSet { needsLayout = true } }
+    var metrics = GridMetrics() {
+        didSet {
+            if metrics.wideFolderPosters != oldValue.wideFolderPosters {
+                appearanceChanged()
+                selectionChanged()
+                itemChanged()
+            }
+            needsLayout = true
+        }
+    }
 
     /// The summary on the card now.
     var summary: CardSummary? { item.summary }
@@ -154,6 +163,7 @@ class FolderCard: GridCard {
     var pictureFrame: CGRect { .zero }
     var progressFrame: CGRect { progressBar.frame }
     var isShowingSymbol: Bool { !placeholder.isHidden }
+    private var usesFolderCardPalette: Bool { usesFileViewAppearance || metrics.wideFolderPosters }
 
     /// Folder cards draw an unavailable folder themselves (its cover faint, its facts readable): the item's dimming
     /// is for the other cards.
@@ -165,7 +175,8 @@ class FolderCard: GridCard {
     }
 
     override func itemChanged() {
-        placeholder.image = Self.symbol(item.symbol)
+        placeholder.image = usesFolderCardPalette
+            ? Icons.symbol(item.symbol, pointSize: 44, weight: .light) : Self.symbol(item.symbol)
         imageChanged()
         nameLabel.stringValue = item.title
         coverChip.text = item.badge ?? ""
@@ -188,6 +199,9 @@ class FolderCard: GridCard {
         warningLabel.stringValue = ""
         warningLabel.isHidden = true
         progressBar.isHidden = shownProgress == nil
+        if usesFolderCardPalette {
+            progressBar.layer?.backgroundColor = Chrome.resolve(s?.done == true ? FileViewPalette.viewed : FileViewPalette.progress, in: self)
+        }
         toolTip = Self.tooltip(item, summary: s, pages: holdsPages, noun: fileNoun)
         if showsSortDate, let date = item.date {
             toolTip = "Modified " + ListRow.dateText(date) + "\n" + (toolTip ?? "")
@@ -227,7 +241,7 @@ class FolderCard: GridCard {
 
     override func imageChanged() {
         picture.layer?.contents = image
-        placeholder.isHidden = image != nil || isWaiting
+        placeholder.isHidden = image != nil || (isWaiting && !usesFolderCardPalette)
         waitingChanged()
     }
 
@@ -247,11 +261,18 @@ class FolderCard: GridCard {
             skeleton?.remove()
             return
         }
+        let showsCover = image == nil && !usesFolderCardPalette
+        let showsLines = isWaitingForFacts && !usesFolderCardPalette
+        guard showsCover || showsLines else {
+            shimmerBudget.reset()
+            skeleton?.remove()
+            return
+        }
         let k = skeleton ?? CardSkeleton()
         skeleton = k
         if let cover = coverClip.layer, let layer { k.insert(in: layer, above: cover) }
         let moving = shimmerBudget.update(wanted: mayShimmer && !Self.reduceMotion())
-        k.show(cover: image == nil, lines: isWaitingForFacts, moving: moving)
+        k.show(cover: showsCover, lines: showsLines, moving: moving)
         colorSkeleton()
         needsLayout = true
     }
@@ -295,12 +316,19 @@ class FolderCard: GridCard {
     override func appearanceChanged() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        plate.backgroundColor = Chrome.resolve(Chrome.Palette.card.background, in: self)
+        let plateFill = usesFolderCardPalette ? FileViewPalette.folderPlate : Chrome.Palette.card.background
+        plate.backgroundColor = Chrome.resolve(plateFill, in: self)
         updateEdge()
-        picture.layer?.backgroundColor = Chrome.resolve(Chrome.Palette.window.fill, in: self)
-        progressBar.layer?.backgroundColor = Chrome.resolve(Chrome.Palette.card.accent, in: self)
+        let coverFill = usesFolderCardPalette ? FileViewPalette.folder : Chrome.Palette.window.fill
+        picture.layer?.backgroundColor = Chrome.resolve(coverFill, in: self)
+        placeholder.contentTintColor = usesFolderCardPalette ? FileViewPalette.accent : Chrome.Palette.window.tertiaryLabel
+        let progressColor = usesFolderCardPalette
+            ? (summary?.done == true ? FileViewPalette.viewed : FileViewPalette.progress) : Chrome.Palette.card.accent
+        progressBar.layer?.backgroundColor = Chrome.resolve(progressColor, in: self)
         progressTrack.layer?.backgroundColor = Chrome.resolve(Chrome.Palette.card.track, in: self)
-        ring.borderColor = Chrome.resolve(Chrome.Palette.window.accent, in: self)
+        checkIcon.color = usesFolderCardPalette ? FileViewPalette.viewed : Chrome.Palette.card.secondary
+        let accent = usesFolderCardPalette ? FileViewPalette.selection : Chrome.Palette.window.accent
+        ring.borderColor = Chrome.resolve(accent, in: self)
         CATransaction.commit()
         colorSkeleton()
     }
@@ -325,7 +353,9 @@ class FolderCard: GridCard {
         coverClip.frame = CGRect(x: p.minX, y: p.minY, width: p.width, height: p.height + (topOnly ? radius : 0))
         coverClip.layer?.cornerRadius = radius
         picture.frame = CGRect(origin: .zero, size: p.size)
-        let size = placeholder.fittingSize
+        let natural = placeholder.fittingSize
+        let size = CGSize(width: min(natural.width, max(0, p.width - 6)),
+                          height: min(natural.height, max(0, p.height - 6)))
         placeholder.frame = CGRect(x: (p.width - size.width) / 2, y: (p.height - size.height) / 2, width: size.width,
                                    height: size.height)
     }

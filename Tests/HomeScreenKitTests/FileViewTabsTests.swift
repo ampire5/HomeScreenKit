@@ -24,6 +24,37 @@ import Testing
         #expect(ends.contains { $0.alphaComponent > 0.99 })
     }
 
+    @Test func newTabSourceAndExplicitFolderHaveSeparateHistories() throws {
+        let source = FakeHomeSource()
+        let home = HomeView(source: source)
+        home.configureTabSources(["start": ("New Tab", "house"), "recent": ("Recent", "clock")], start: "start")
+        home.usesPreviewTabs = true
+        home.fileTabsEnabled = true
+        let folder = URL(fileURLWithPath: "/sample", isDirectory: true)
+        home.browser.show(.folder(folder), selecting: nil)
+        let original = try #require(home.selectedFileTabID)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "t", charactersIgnoringModifiers: "t",
+            isARepeat: false, keyCode: 17))
+        #expect(home.performKeyEquivalent(with: key))
+        let second = try #require(home.selectedFileTabID)
+        #expect(original != second)
+        #expect(home.browser.location == .source("start"))
+        home.browser.show(.source("recent"), selecting: nil)
+        home.browser.goBack()
+        #expect(home.browser.location == .source("start"))
+        let data = try JSONEncoder().encode(try #require(home.fileTabSession()))
+        let saved = try JSONDecoder().decode(FileTabSession.self, from: data)
+        home.openFileTab(at: .folder(folder))
+        #expect(home.browser.location == .folder(folder))
+        home.restoreFileTabSession(saved)
+        #expect(home.selectedFileTabID == second)
+        #expect(home.browser.location == .source("start"))
+        home.closeFileTab(second)
+        #expect(home.selectedFileTabID == original)
+        #expect(home.browser.location == .folder(folder))
+    }
+
     @Test func stripControlsAddReorderAndCloseTabs() throws {
         let source = FakeHomeSource()
         let home = HomeView(source: source)

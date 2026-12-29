@@ -37,7 +37,7 @@ public struct HomeSourceInfo {
 /// What the app gives Home: the sidebar, the places, the listings of folders and of its own sources, the pictures and
 /// what is done to files. The browser sorts, keeps the history and the selection, and draws; it never touches a file
 /// itself.
-@MainActor public protocol HomeSource: AnyObject {
+@MainActor public protocol HomeSource: BrowserListingSource {
     /// An initial grid source whose toolbar may be prepared before navigation. Its info must be available in memory.
     func initialToolbarSource(for browser: HomeBrowserView) -> String?
     /// Transfers a detached browser prepared for this source to one Home view.
@@ -45,20 +45,6 @@ public struct HomeSourceInfo {
 
     /// The top level: the home folder, the volumes, pinned folders (the Places crumb's menu).
     func places() async -> [BrowserEntry]
-    /// A location's listings, as they come: the places, a folder, or a list source; the browser stops iterating when it
-    /// leaves the location.
-    func list(_ location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error>
-    /// The flattened files in a folder, when the host supports recursive browsing.
-    func supportsRecursiveListing(in folder: URL) -> Bool
-    func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error>
-    /// The listing of `location` the source kept from an earlier visit (complete), at once: the browser draws it in the
-    /// same turn as the move, before `list`'s stream has delivered anything (that stream's first copy of it changes
-    /// nothing). Nil when none is kept (the default).
-    func lastListing(for location: BrowserLocation) -> BrowserListing?
-    /// The folders and archives in `folder` (names are enough), for the path's sibling menus and the sidebar's tree: from
-    /// the source's cache when it has the listing, so the menu fills at once. Throws when the folder could not be
-    /// listed (a share's error): the tree then leaves it unlisted, to be asked again, not empty for good.
-    func folders(in folder: URL) async throws -> [BrowserEntry]
     /// Where Up goes from `folder`: its parent, or the places from a volume's root.
     func parent(of folder: URL) -> BrowserLocation
     /// The SF Symbol on a card that has no picture yet.
@@ -115,11 +101,6 @@ public struct HomeSourceInfo {
 public extension HomeSource {
     func initialToolbarSource(for browser: HomeBrowserView) -> String? { nil }
     func takePreparedBrowser() -> HomeBrowserView? { nil }
-    func supportsRecursiveListing(in folder: URL) -> Bool { false }
-    func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
-        AsyncThrowingStream { $0.finish() }
-    }
-    func lastListing(for location: BrowserLocation) -> BrowserListing? { nil }
     func sidebarMenu(for row: HomeSidebarRow) -> [HomeMenuItem] { [] }
     func performSidebar(_ item: String, on row: HomeSidebarRow) {}
     func moveFavoriteFolder(_ folder: URL, before other: URL?) {}

@@ -9,7 +9,7 @@ public enum HomeResize: Equatable, Sendable {
 
     public static let step: CGFloat = 20
     /// Small, Medium, Large, Huge: each step a change seen at once, where a column of twelve is not.
-    public static let sizes: [CGFloat] = [100, 160, 240, 360]
+    public static let sizes: [CGFloat] = [100, 160, 240, 360, 480, 640, 800, 960]
 
     /// The size after `shown` among `sizes`: the next one past it (5 % either way, so a size just set is not taken
     /// again), or `shown` itself past the last.

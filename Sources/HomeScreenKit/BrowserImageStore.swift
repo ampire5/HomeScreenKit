@@ -1,0 +1,150 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+
+/// A bounded, revision-tagged store for the current thumbnail viewport.
+@MainActor public final class BrowserImageStore {
+    private struct Blob {
+        let revision: Int
+        let data: Data
+    }
+    private var slots: [Int: Blob] = [:]
+    private var serial = 0
+    public private(set) var generation = 0
+    public private(set) var bytes = 0
+    public private(set) var peakBytes = 0
+    public private(set) var dropped = 0
+    public private(set) var peakSlots = 0
+    public private(set) var raw = 0
+    public private(set) var encoded = 0
+    public private(set) var ranks: [Int: Int] = [:]
+    private var visible = 0
+    public static let maxItems = 240
+    public let budget: Int
+    public var count: Int { slots.count }
+    public var changed: ((Int) -> Void)?
+    private var pending: [Int: CGImage] = [:]
+    private var pendingBytes = 0
+    private var worker: Task<Void, Never>?
+    private var activeSlot: Int?
+    private var invalidated = false
+    public private(set) var peakQueue = 0
+    public private(set) var peakPendingBytes = 0
+    public private(set) var peakImageBytes = 0
+
+    public init(budget: Int = 24 * 1024 * 1024) { self.budget = budget }
+
+    public func pause() {
+        pending.removeAll()
+        pendingBytes = 0
+        invalidated = true
+    }
+
+    public func reset(_ generation: Int) {
+        self.generation = generation
+        ranks.removeAll()
+        slots.removeAll()
+        pending.removeAll()
+        bytes = 0
+        pendingBytes = 0
+        invalidated = true
+    }
+
+    public func retain(_ indices: [Int], visible: Int) {
+        ranks.removeAll(keepingCapacity: true)
+        for (rank, i) in indices.prefix(Self.maxItems).enumerated() { ranks[i] = rank }
+        self.visible = min(visible, ranks.count)
+        for i in slots.keys where ranks[i] == nil { remove(i) }
+        for i in pending.keys where ranks[i] == nil { removePending(i) }
+        if let activeSlot, ranks[activeSlot] == nil { invalidated = true }
+    }
+
+    /// Share the resident bytes and texture revision with the renderer.
+    public func residentJPEG(at index: Int) -> (revision: Int, data: Data)? {
+        guard let slot = slots[index] else { return nil }
+        return (slot.revision, slot.data)
+    }
+
+    private func remove(_ i: Int) { bytes -= slots.removeValue(forKey: i)?.data.count ?? 0 }
+    private func removePending(_ i: Int) {
+        if let old = pending.removeValue(forKey: i) { pendingBytes -= old.bytesPerRow * old.height }
+    }
+
+    public func jpeg(_ data: Data, at i: Int, direct: Bool = true) {
+        guard let rank = ranks[i], !data.isEmpty, data.count <= budget else { dropped += 1; return }
+        if direct {
+            removePending(i)
+            if activeSlot == i { invalidated = true }
+        }
+        // The same photo often arrives again as a neighbor enters the viewport.
+        if slots[i]?.data == data { return }
+        remove(i)
+        while bytes + data.count > budget {
+            guard let victim = slots.keys.filter({ (ranks[$0] ?? 0) >= max(visible, rank + 1) })
+                .max(by: { (ranks[$0] ?? 0) < (ranks[$1] ?? 0) }) else {
+                dropped += 1
+                changed?(i)
+                return
+            }
+            remove(victim)
+            changed?(victim)
+        }
+        serial += 1
+        let version = serial
+        slots[i] = Blob(revision: version, data: data)
+        bytes += data.count
+        if direct { raw += 1 } else { encoded += 1 }
+        peakBytes = max(peakBytes, bytes)
+        peakSlots = max(peakSlots, slots.count)
+        changed?(i)
+    }
+
+    /// Some image providers supply a CGImage instead of compressed data.
+    /// Keep a single encoder, retaining only current work within a separate budget.
+    public func image(_ image: CGImage?, at i: Int) {
+        guard let rank = ranks[i] else { return }
+        removePending(i)
+        if activeSlot == i { invalidated = true }
+        guard let image else { remove(i); changed?(i); return }
+        let cost = image.bytesPerRow * image.height
+        guard cost <= budget else { dropped += 1; return }
+        while pendingBytes + cost > budget {
+            guard let victim = pending.keys.filter({ (ranks[$0] ?? 0) > rank })
+                .max(by: { (ranks[$0] ?? 0) < (ranks[$1] ?? 0) }) else { dropped += 1; return }
+            removePending(victim)
+            dropped += 1
+        }
+        pending[i] = image
+        pendingBytes += cost
+        peakImageBytes = max(peakImageBytes, cost)
+        peakPendingBytes = max(peakPendingBytes, pendingBytes)
+        peakQueue = max(peakQueue, pending.count)
+        pump()
+    }
+
+    private func pump() {
+        guard worker == nil, let i = pending.keys.min(by: { (ranks[$0] ?? 0) < (ranks[$1] ?? 0) }),
+              let image = pending[i] else { return }
+        removePending(i)
+        activeSlot = i
+        invalidated = false
+        worker = Task { [weak self] in
+            let data = await Task.detached(priority: .utility) { Self.encode(image) }.value
+            guard let self else { return }
+            worker = nil
+            activeSlot = nil
+            if !invalidated, let data { jpeg(data, at: i, direct: false) }
+            pump()
+        }
+    }
+
+    private nonisolated static func encode(_ image: CGImage) -> Data? {
+        autoreleasepool {
+            let buffer = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(buffer, "public.jpeg" as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+            return CGImageDestinationFinalize(dest) ? buffer as Data : nil
+        }
+    }
+
+}

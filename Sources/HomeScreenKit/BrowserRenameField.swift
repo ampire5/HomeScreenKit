@@ -1,4 +1,5 @@
 import AppKit
+import HomeScreenModel
 
 /// The name field over a card's title while it is renamed: Return commits, Esc or leaving it cancels. A refused name
 /// keeps the field open with the reason under it.
@@ -14,7 +15,7 @@ final class BrowserRenameField: NSTextField, NSTextFieldDelegate {
 
     init(entryID: String, name: String, isFile: Bool) {
         self.entryID = entryID
-        selection = Self.nameRange(for: name, isFile: isFile)
+        selection = BrowserTab.renameRange(for: name, isFile: isFile)
         super.init(frame: .zero)
         stringValue = name
         font = .systemFont(ofSize: 13, weight: .medium)
@@ -31,14 +32,6 @@ final class BrowserRenameField: NSTextField, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    static func nameRange(for name: String, isFile: Bool) -> NSRange {
-        let full = (name as NSString).length
-        guard isFile else { return NSRange(location: 0, length: full) }
-        let ext = (name as NSString).pathExtension
-        let base = ext.isEmpty ? full : full - (ext as NSString).length - 1
-        return NSRange(location: 0, length: max(0, base))
-    }
 
     var reason: String? { reasonLabel.isHidden ? nil : reasonLabel.stringValue }
 

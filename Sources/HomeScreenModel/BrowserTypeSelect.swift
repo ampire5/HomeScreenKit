@@ -22,12 +22,18 @@ public struct BrowserTypeSelect: Sendable {
 
     /// The first name from `start` on (wrapping round) that begins with `prefix`.
     public static func match(_ prefix: String, in names: [String], from start: Int) -> Int? {
-        guard !names.isEmpty else { return nil }
+        match(prefix, count: names.count, from: start) { names[$0] }
+    }
+
+    /// The grid can search its native snapshot without copying all names.
+    public static func match(_ prefix: String, count: Int, from start: Int, name: (Int) -> String) -> Int? {
+        guard count > 0 else { return nil }
         let wanted = fold(prefix)
-        let first = min(max(0, start), names.count - 1)
-        for step in 0..<names.count {
-            let i = (first + step) % names.count
-            if fold(names[i]).hasPrefix(wanted) { return i }
+        let first = min(max(0, start), count - 1)
+        for step in 0..<count {
+            if Task.isCancelled { return nil }
+            let i = (first + step) % count
+            if fold(name(i)).hasPrefix(wanted) { return i }
         }
         return nil
     }

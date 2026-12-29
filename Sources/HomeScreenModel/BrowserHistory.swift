@@ -6,7 +6,7 @@ public struct BrowserHistory: Sendable {
     public private(set) var current: BrowserLocation
     private var backStack: [BrowserLocation] = []
     private var forwardStack: [BrowserLocation] = []
-    private var memory: [BrowserLocation: (selection: String?, scroll: CGFloat)] = [:]
+    private var memory: [BrowserLocation: (selection: String?, scroll: CGFloat, anchor: BrowserAnchor?)] = [:]
     /// Places in the order they were last remembered: the oldest is forgotten past `memoryLimit`.
     private var remembered: [BrowserLocation] = []
 
@@ -48,13 +48,14 @@ public struct BrowserHistory: Sendable {
         return url.path
     }
 
-    public mutating func remember(selection: String?, scroll: CGFloat) {
-        memory[current] = (selection, scroll)
+    public mutating func remember(selection: String?, scroll: CGFloat, anchor: BrowserAnchor? = nil) {
+        memory[current] = (selection, scroll, anchor)
         remembered.removeAll { $0 == current }
         remembered.append(current)
         if remembered.count > Self.memoryLimit { memory[remembered.removeFirst()] = nil }
     }
 
     public func selection(for location: BrowserLocation) -> String? { memory[location]?.selection }
+    public func anchor(for location: BrowserLocation) -> BrowserAnchor? { memory[location]?.anchor }
     public func scroll(for location: BrowserLocation) -> CGFloat? { memory[location]?.scroll }
 }

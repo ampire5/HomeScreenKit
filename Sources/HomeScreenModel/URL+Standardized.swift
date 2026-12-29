@@ -8,9 +8,16 @@ extension URL {
     public var quicklyStandardized: URL {
         guard isFileURL, baseURL == nil else { return standardizedFileURL }
         let plain = withUnsafeFileSystemRepresentation { path -> Bool in
-            // "/." finds every "." and ".." component (and, harmlessly, a hidden file's name); "//" an empty one.
-            guard let path else { return false }
-            return strstr(path, "/.") == nil && strstr(path, "//") == nil && strncmp(path, "/private/", 9) != 0
+            // Hidden names are ordinary components. Only standalone dot components
+            // need Foundation, which can probe the filesystem for every URL.
+            guard let path, strncmp(path, "/private/", 9) != 0, strstr(path, "//") == nil else { return false }
+            var cursor = path
+            while let dot = strstr(cursor, "/.") {
+                let end = dot[2] == 46 ? 3 : 2
+                if dot[end] == 0 || dot[end] == 47 { return false }
+                cursor = UnsafePointer(dot.advanced(by: end))
+            }
+            return true
         }
         return plain ? self : standardizedFileURL
     }

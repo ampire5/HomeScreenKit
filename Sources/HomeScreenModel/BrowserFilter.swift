@@ -1,7 +1,7 @@
 import Foundation
 
 /// The toolbar's kind filter: everything, the folders and archives, or the photos.
-public enum BrowserKindFilter: String, CaseIterable, Sendable {
+public enum BrowserKindFilter: String, CaseIterable, Codable, Sendable {
     case all, folders, photos
 
     public var title: String {
@@ -15,7 +15,7 @@ public enum BrowserKindFilter: String, CaseIterable, Sendable {
 
 /// What the browser shows of a listing: a kind and a piece of the name. The name matches ignoring case and accents,
 /// whichever Unicode form the file system gave it (a share may hand out decomposed names); the order is kept.
-public struct BrowserFilter: Equatable, Sendable {
+public struct BrowserFilter: Codable, Equatable, Sendable {
     public var kind: BrowserKindFilter
     public var text: String
 

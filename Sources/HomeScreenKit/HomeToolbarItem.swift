@@ -2,7 +2,7 @@ import AppKit
 
 /// The items of the browser's `NSToolbar`, with the order a narrow window hides them in.
 enum HomeToolbarItem: CaseIterable {
-    case title, home, history, path, aspect, filter, sort, zoom, progress, cards, recursive, search, inspector
+    case title, home, history, path, aspect, filter, sort, zoom, progress, previews, details, cards, recursive, search, inspector
 
     var identifier: NSToolbarItem.Identifier {
         switch self {
@@ -15,6 +15,8 @@ enum HomeToolbarItem: CaseIterable {
         case .sort: .init("home.sort")
         case .zoom: .init("home.zoom")
         case .progress: .init("home.progress")
+        case .details: .init("home.details")
+        case .previews: .init("home.previews")
         case .cards: .init("home.cards")
         case .recursive: .init("home.recursive")
         case .search: .init("home.search")
@@ -29,6 +31,8 @@ enum HomeToolbarItem: CaseIterable {
         case .recursive: -80
         case .aspect: -100
         case .sort: -90
+        case .details: 990
+        case .previews: 1002
         case .filter: 900
         case .history: 0
         case .home: 10
@@ -45,5 +49,5 @@ enum HomeToolbarItem: CaseIterable {
     static let browserOrder: [NSToolbarItem.Identifier] =
         [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator] + [HomeToolbarItem.home, .history, .path, .title].map(\.identifier)
         + [.flexibleSpace, HomeToolbarItem.filter.identifier, .flexibleSpace]
-        + [HomeToolbarItem.sort, .aspect, .progress, .zoom, .cards, .recursive, .search, .inspector].map(\.identifier)
+        + [HomeToolbarItem.sort, .aspect, .progress, .previews, .details, .zoom, .cards, .recursive, .search, .inspector].map(\.identifier)
 }

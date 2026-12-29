@@ -18,9 +18,25 @@ final class GridScrollView: NSScrollView {
         super.scrollWheel(with: event)
     }
 
+    var onPreview: ((NSPoint) -> Bool)?
+    private var openedPreview = false
+    private var resized = false
+
+    override func smartMagnify(with event: NSEvent) {
+        if onPreview?(event.locationInWindow) != true { super.smartMagnify(with: event) }
+    }
+
     override func magnify(with event: NSEvent) {
+        if event.phase == .began { openedPreview = false; resized = false }
+        guard !openedPreview else { return }
         if event.phase == .began { pendingMagnification = 0 }
         pendingMagnification += event.magnification
+        if !resized, pendingMagnification >= 0.15, !event.modifierFlags.contains(.command),
+           onPreview?(event.locationInWindow) == true {
+            openedPreview = true
+            return
+        }
+        if abs(pendingMagnification) >= 0.15 { resized = true }
         while pendingMagnification >= 0.15 { pendingMagnification -= 0.15; onResize?(.larger) }
         while pendingMagnification <= -0.15 { pendingMagnification += 0.15; onResize?(.smaller) }
     }
