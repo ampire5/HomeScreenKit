@@ -10,7 +10,31 @@ Requirements: macOS 26+, swift-tools 6.2 (the targets build in the Swift 6 langu
 
 ![Home in Loupe: the sidebar's folder tree beside the browser](https://raw.githubusercontent.com/ampire5/Loupe/main/docs/images/sidebar.webp)
 
-Three libraries:
+## Choose the products for your host
+
+Start with the browser and model. Add the other products only for surfaces your app presents.
+
+| Surface | Products | Host responsibility |
+| --- | --- | --- |
+| File browser | `HomeScreenKit`, `HomeScreenModel`, `HomeChrome` | Stream listings and handle file actions |
+| Native grid | `GridMetal` | Supply preview content and visible items |
+| Indexed search | `HomeEverything` | Choose the connection and open results |
+| Dockable panels | `SlotModel`, `SlotChrome`, `Slots` | Supply the views and their actions |
+| Timeline | `FilmstripModel`, `Filmstrip` | Supply timestamps and previews |
+
+In 0.24 the native grid replaces the WebKit grid transport. Hosts that used the thumbnail URL scheme need to supply previews to the native grid.
+
+```mermaid
+flowchart LR
+    A[Host app] -->|HomeSource| B[Browser]
+    B --> C[Metal grid]
+    B -->|Open selection| A
+    D[HomeEverything] -->|Search results| A
+```
+
+[Roadmap](ROADMAP.md)
+
+### Browser products
 
 - `HomeScreenModel` (Foundation and CoreGraphics only): the browser's data and rules — `BrowserLocation` (the places,
   a folder, or an app source by id), `BrowserEntry`, `BrowserSort` / `BrowserSortChoice`, `BrowserFilter`,
@@ -32,7 +56,7 @@ the pictures held in layers (collection cards' mosaics) out; the window shows th
 
 ## Using it: `HomeSource`
 
-`HomeSource` (`@MainActor`, class-bound) is the whole integration surface: the app answers what is where, the views ask
+`HomeSource` (`@MainActor`, class-bound) is the browser integration surface: the app answers what is where, the views ask
 for it. The browser sorts, keeps the history and the selection, and draws; it never touches a file itself. `HomeView`
 and `HomeBrowserView` hold their source weakly, so the app keeps it alive.
 
@@ -180,7 +204,7 @@ slow listings in parts.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ampire5/HomeScreenKit.git", from: "0.1.0"),
+    .package(url: "https://github.com/ampire5/HomeScreenKit.git", from: "0.24.0"),
 ],
 // in your target:
 dependencies: [
